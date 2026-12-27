@@ -760,7 +760,7 @@ _FREEFALL_AGENT = re.compile(
         (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
         {_AGENT_PATH}
         (?:
-            (?:pythonw?[\d.]*|pyw?)(?:\.exe)?['"]?(?:\s+-(?!m\s)[\w.-]++)*+
+            (?:pythonw?[\d.]*|pyw?)(?:\.exe)?['"]?(?:\s+-(?!m\s+freefall(?:\.cli)?\s)[\w.-]++)*+
             \s+-m\s+(?:freefall|freefall)(?:\.cli)?
             \s+(?:run|serve|connect|mcp)\b
           | (?:freefall|freefall)

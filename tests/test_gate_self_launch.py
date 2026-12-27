@@ -142,6 +142,7 @@ def test_ordinary_text_mentioning_freefall_is_not_flagged(monkeypatch, text):
         "echo 'hi & C:\\Tools\\python.exe -m freefall run --live --yes-live",
         'echo "a; /usr/bin/python3 -m freefall run --yes-live"',
         "dir 'a | C:\\Tools\\freefall.exe run --live --yes-live",
+        "python -m -m freefall run --live --yes-live",
     ],
 )
 def test_the_windows_path_form_is_refused_on_a_windows_client(monkeypatch, text):

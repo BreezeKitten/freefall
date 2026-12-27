@@ -210,6 +210,7 @@ mod tests {
         r"echo 'hi & C:\Tools\python.exe -m freefall run --live --yes-live",
         r#"echo "a; /usr/bin/python3 -m freefall run --yes-live""#,
         r"dir 'a | C:\Tools\freefall.exe run --live --yes-live",
+        "python -m -m freefall run --live --yes-live",
     ];
 
     /// "confirm": the command runs an agent, or turns checks off where no
