@@ -144,8 +144,11 @@ pub fn agent_search(text: &str) -> Result<Option<Action>, fancy_regex::Error> {
     let texts: &[&str] = if norm == raw { &[&raw] } else { &[&raw, &norm] };
     for &t in texts {
         let masked = mask_quoted(t)?;
-        for m in p.agent.find_iter(t) {
-            let m = m?;
+        let mut pos = 0;
+        while let Some(m) = p.agent.find_from_pos(t, pos)? {
+            // Advance by one Unicode scalar value so a match that is not a
+            // command start cannot hide a later command, without splitting UTF-8.
+            pos = m.start() + t[m.start()..].chars().next().map_or(1, char::len_utf8);
             let end = p
                 .command_end
                 .find_from_pos(&masked, m.end())?
@@ -203,6 +206,10 @@ mod tests {
         r#""C:\Program Files\Freefall\bin\freefall-brain.cmd" --no-confirm"#,
         r#"& "C:\Program Files\Freefall\bin\freefall-windows.exe" --mode background --private notepad --text hi --yes"#,
         "freefall-linux --mode background --private gedit --text hi --yes",
+        r#""C:\Program Files\Freefall\freefall.exe run --live --yes-live --text C:\notes\a.txt"#,
+        r"echo 'hi & C:\Tools\python.exe -m freefall run --live --yes-live",
+        r#"echo "a; /usr/bin/python3 -m freefall run --yes-live""#,
+        r"dir 'a | C:\Tools\freefall.exe run --live --yes-live",
     ];
 
     /// "confirm": the command runs an agent, or turns checks off where no
@@ -293,9 +300,14 @@ mod tests {
             starts_freefall_agent("freefall-cl\u{130}ent connect --conf\u{130}rmations\x1coff"),
             Some(Action::Confirm)
         );
-        // An earlier mention that only asks does not hide a later refusal.
+        // An earlier mention that only asks does not hide a later refusal,
+        // including when the earlier match begins on a multibyte path char.
         assert_eq!(
             starts_freefall_agent("see freefall run --text hi; freefall run --live --yes-live"),
+            Some(Action::Deny)
+        );
+        assert_eq!(
+            starts_freefall_agent("see \u{4f60}/freefall run --text hi; freefall run --live --yes-live"),
             Some(Action::Deny)
         );
         // `$ (` is not `$(`.

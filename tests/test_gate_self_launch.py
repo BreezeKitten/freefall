@@ -138,6 +138,10 @@ def test_ordinary_text_mentioning_freefall_is_not_flagged(monkeypatch, text):
         "freefall-windows --fake --text hi --yes",
         '& "C:\\Program Files\\Freefall\\bin\\freefall-windows.exe" --mode background --private notepad --text hi --yes',
         "freefall-linux --mode background --private gedit --text hi --yes",
+        '"C:\\Program Files\\Freefall\\freefall.exe run --live --yes-live --text C:\\notes\\a.txt',
+        "echo 'hi & C:\\Tools\\python.exe -m freefall run --live --yes-live",
+        'echo "a; /usr/bin/python3 -m freefall run --yes-live"',
+        "dir 'a | C:\\Tools\\freefall.exe run --live --yes-live",
     ],
 )
 def test_the_windows_path_form_is_refused_on_a_windows_client(monkeypatch, text):
