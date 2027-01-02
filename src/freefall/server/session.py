@@ -3391,16 +3391,25 @@ class Session:
                 self.local_window_hwnd = found.hwnd
                 self.local_window_info = found
         if self.local and op == "observe" and self.local_window_hwnd and sys.platform == "win32":
-            from ..act.bg_win import capture_window_frame
+            from ..act.bg_win import capture_window_frame, window_meta_frame
 
-            f_win, info = await asyncio.to_thread(
-                capture_window_frame,
-                self.local_window_hwnd,
-                self.clock,
-                seq=self.ring.seq + 1,
-                max_edge=self.cfg.max_edge,
-                jpeg_quality=self.cfg.jpeg_quality,
-            )
+            if args.get("image", True):
+                f_win, info = await asyncio.to_thread(
+                    capture_window_frame,
+                    self.local_window_hwnd,
+                    self.clock,
+                    seq=self.ring.seq + 1,
+                    max_edge=self.cfg.max_edge,
+                    jpeg_quality=self.cfg.jpeg_quality,
+                )
+            else:
+                f_win, info = await asyncio.to_thread(
+                    window_meta_frame,
+                    self.local_window_hwnd,
+                    self.clock,
+                    seq=self.ring.seq + 1,
+                    max_edge=self.cfg.max_edge,
+                )
             self.local_window_info = info
             bound_window_frame = self.ring.push(f_win)
         elif self.local and op == "observe" and args.get("display") is not None:

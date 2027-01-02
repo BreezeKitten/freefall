@@ -445,8 +445,15 @@ def test_local_mcp_background_mode_binds_window_and_acts_without_sendinput(monke
 
     monkeypatch.setattr("freefall.act.bg_win.find_window", lambda q: win if "calc" in q.lower() else None)
     monkeypatch.setattr("freefall.act.bg_win.get_window_info", lambda hwnd: win if hwnd == 777 else None)
+    capture_calls = []
+
+    def fake_capture(hwnd, clock, **kw):
+        capture_calls.append(hwnd)
+        return _fake_frame(seq=kw.get("seq", 1), w=320, h=500), win
+
+    monkeypatch.setattr("freefall.act.bg_win.capture_window_frame", fake_capture)
     monkeypatch.setattr(
-        "freefall.act.bg_win.capture_window_frame",
+        "freefall.act.bg_win.window_meta_frame",
         lambda hwnd, clock, **kw: (_fake_frame(seq=kw.get("seq", 1), w=320, h=500), win),
     )
     monkeypatch.setattr("freefall.capture.uia_win.read_foreground_elements", lambda mapping, **kw: fake_els)
@@ -470,9 +477,10 @@ def test_local_mcp_background_mode_binds_window_and_acts_without_sendinput(monke
                 unbound = await c.call_tool("freefall_act", {"lines": ["click #1"]})
                 assert unbound.isError and "bound window" in unbound.content[0].text
 
-                # Bind Calculator in Private + Background mode without JPEG.
+                # Bind Calculator in Private + Background mode without JPEG (must NOT call PrintWindow).
                 obs = await c.call_tool("freefall_observe", {"window": "CalculatorApp", "image": False})
                 assert not obs.isError and len(obs.content) == 1
+                assert capture_calls == []
                 data = json.loads(obs.content[0].text)
                 assert data["window"]["exe"] == "calculatorapp.exe"
                 assert len(data["elements"]) == 3

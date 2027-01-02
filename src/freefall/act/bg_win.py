@@ -241,6 +241,43 @@ def find_window(query: str, windows: list[WindowInfo] | None = None) -> WindowIn
     return None
 
 
+def window_meta_frame(hwnd: int, clock, *, seq: int = 0, max_edge: int = 1280) -> tuple[Frame, WindowInfo]:
+    """Build a zero-repaint metadata Frame for a bound window when `image=False`.
+
+    Avoids calling PrintWindow (which can briefly flash GPU-accelerated windows
+    under Windows 11 DWM) while preserving exact coordinate mapping for UIA.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("background window capture is Windows-only")
+    info = get_window_info(hwnd)
+    if info is None:
+        raise ValueError("bound window is closed or minimized; restore it and retry")
+    w, h = max(1, info.width), max(1, info.height)
+    if max(w, h) > max_edge:
+        scale = max_edge / float(max(w, h))
+        w, h = max(1, round(w * scale)), max(1, round(h * scale))
+    disp = DisplayGeometry(
+        display_id=0,
+        x=float(info.left),
+        y=float(info.top),
+        width_pt=float(info.width),
+        height_pt=float(info.height),
+        scale=1.0,
+        is_main=False,
+    )
+    frame = Frame(
+        jpeg=b"",
+        width=w,
+        height=h,
+        t=clock.now(),
+        seq=seq,
+        display=disp,
+        changed=False,
+        meta={"backend": "window-meta", "hwnd": info.hwnd, "exe": info.exe},
+    )
+    return frame, info
+
+
 def capture_window_frame(
     hwnd: int,
     clock,
