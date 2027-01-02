@@ -1,0 +1,61 @@
+# Windows Local MCP Live Mode (`feat/windows-mcp-live`)
+
+An opt-in, pure-Python local live drive mode for `freefall mcp` on Windows—no Rust toolchain, no extra terminal window, and no separate planner API key required when driving Freefall from an MCP-capable assistant (Antigravity, Claude Desktop / Claude Code, Cursor, etc.).
+
+> **Upstream status:** This branch is a community fork based on `walidboulanouar/freefall` (`v0.6.0`, MIT License) while official Windows `--stay` + accessibility element tables are tracked in upstream issue `#1510` and PR `#1685`.
+
+## What this branch adds
+
+1. **Opt-in local live drive (`FREEFALL_MCP_LIVE=1`)**
+   - Sessions still start safely in `dry-run` mode until the MCP client explicitly calls `freefall_set_mode("drive")`.
+   - Uses Freefall's built-in Python `WindowsBackend` (`SendInput`) and low-level `UserInputMonitor` (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`).
+   - Refuses `drive` mode if the input monitor hook cannot be installed.
+   - Pressing **Esc twice** at any time immediately trips the kill switch, cancels in-flight actions, releases held keys/buttons, and reverts the session to `dry-run`.
+   - Typing is automatically interrupted if real user input is detected mid-line.
+   - `SafetyGate` remains active: dangerous shell commands (e.g. `rm -rf`, `shutdown`, etc.) are blocked, and confirmable close/delete/credential shortcuts (e.g. `Alt+F4`, `Shift+Delete`) fail fast instead of hanging 60 seconds waiting for a GUI modal.
+2. **Multi-monitor `freefall_observe(display=...)`**
+   - `freefall_observe` returns `width`, `height`, active `display`, and a `displays` list (`index`, `id`, `main`, `x`, `y`, `width`, `height`).
+   - Pass `display=1` (main), `display=2` (secondary), or `display=0` (monitor under cursor) to switch capture on the fly; subsequent `freefall_act` clicks automatically map to that monitor's virtual-screen coordinates (including negative offsets).
+3. **Windows scroll distance fix (`#3393`)**
+   - Updates `src/freefall/act/windows.py` to 40 wheel units per scroll line (matching `clients/windows/src/keys.rs`), preventing 3× scroll overshoot on Windows' default 3-lines-per-notch setting.
+
+## Quick start (Windows 10/11)
+
+### 1. Clone and install into a virtualenv
+
+```powershell
+git clone -b feat/windows-mcp-live https://github.com/BreezeKitten/freefall.git
+cd freefall
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -e .
+```
+
+### 2. Configure your MCP client
+
+Point your MCP client's config (for example `~/.gemini/config/mcp_config.json` in Antigravity, or your Claude / Cursor MCP config) at the virtualenv's `freefall.exe`:
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "command": "C:\\path\\to\\freefall\\.venv\\Scripts\\freefall.exe",
+      "args": ["mcp"],
+      "env": {
+        "FREEFALL_MCP_LIVE": "1"
+      }
+    }
+  }
+}
+```
+
+### 3. Reload your MCP client and use it
+
+- Call `freefall_observe()` (or `freefall_observe(display=2)` for a second monitor) to inspect the screen.
+- Call `freefall_set_mode("drive")` when you want the agent to act, then `freefall_act(...)`.
+- Call `freefall_set_mode("dry-run")` when finished—or press **Esc twice** at any moment to stop immediately.
+
+## Differences from upstream `#1510` / `#1685`
+
+- **Input path:** Uses foreground `SendInput` (`drive` mode, moves the pointer), rather than the Rust Windows client's Private + Background UI Automation mode.
+- **Element table:** Does not produce UIA `#N` element IDs; works directly with JPEG pixel coordinates returned by `freefall_observe`.
+- **Default behavior unchanged:** Without `FREEFALL_MCP_LIVE=1`, `freefall mcp` behaves identically to upstream (`dry-run` only).
