@@ -258,3 +258,64 @@ def test_local_mcp_observe_switches_display_and_maps_secondary_coords(monkeypatc
             await s.close()
 
     asyncio.run(run())
+
+
+def test_local_mcp_live_allows_return_in_browser_but_blocks_in_windows_terminal(monkeypatch):
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    _monitors, backend = _install_fakes(monkeypatch)
+    active_bundle = ["msedge.exe"]
+
+    class _FakeFrontApp:
+        def front_pid(self):
+            return 42
+
+        def bundle_id(self, pid):
+            return active_bundle[0]
+
+    monkeypatch.setattr("freefall.act.focus.make_front_app", lambda: _FakeFrontApp())
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame())
+        try:
+            await s.call("set_mode", mode="drive")
+            # Browser address bar: typing a URL and pressing Return works.
+            out_edge = await s.call("act", lines=['type "https://www.threads.com"', "press return"])
+            assert not any("denied" in line for line in out_edge)
+            assert any(e.kind == "key_down" and e.key == "return" for e in backend.events)
+
+            # Windows terminals / IDEs: Return with unknown focus is still blocked fast.
+            for term in ("powershell.exe", "pwsh.exe", "cmd.exe", "windowsterminal.exe", "code.exe"):
+                backend.events.clear()
+                active_bundle[0] = term
+                out_term = await s.call("act", lines=['type "echo hi"', "press return"])
+                assert any("denied" in line for line in out_term), (term, out_term)
+                assert not any(e.kind == "key_down" and e.key == "return" for e in backend.events)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_windows_invert_scroll_env_flips_vertical_wheel(monkeypatch):
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    def signed32(value: int) -> int:
+        return value - (1 << 32) if value >= (1 << 31) else value
+
+    b = W.WindowsBackend.__new__(W.WindowsBackend)
+    b._virtual_screen = lambda: (0, 0, 1920, 1080)
+    sent = []
+    b._dispatch = sent.append
+
+    monkeypatch.delenv("FREEFALL_INVERT_SCROLL", raising=False)
+    b.post(OSEvent("scroll", 10, 20, dy=-3))
+    w_default = [i for i in sent[-1] if i.mi.dwFlags == W.MOUSEEVENTF_WHEEL][0]
+    assert signed32(w_default.mi.mouseData) == -120
+
+    monkeypatch.setenv("FREEFALL_INVERT_SCROLL", "1")
+    b.post(OSEvent("scroll", 10, 20, dy=-3))
+    w_inverted = [i for i in sent[-1] if i.mi.dwFlags == W.MOUSEEVENTF_WHEEL][0]
+    assert signed32(w_inverted.mi.mouseData) == 120

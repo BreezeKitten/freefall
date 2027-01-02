@@ -12,12 +12,13 @@ An opt-in, pure-Python local live drive mode for `freefall mcp` on Windows—no 
    - Refuses `drive` mode if the input monitor hook cannot be installed.
    - Pressing **Esc twice** at any time immediately trips the kill switch, cancels in-flight actions, releases held keys/buttons, and reverts the session to `dry-run`.
    - Typing is automatically interrupted if real user input is detected mid-line.
-   - `SafetyGate` remains active: dangerous shell commands (e.g. `rm -rf`, `shutdown`, etc.) are blocked, and confirmable close/delete/credential shortcuts (e.g. `Alt+F4`, `Shift+Delete`) fail fast instead of hanging 60 seconds waiting for a GUI modal.
+   - `SafetyGate` remains active: dangerous shell commands (e.g. `rm -rf`, `shutdown`, etc.) are blocked, close/delete/credential shortcuts (e.g. `Alt+F4`, `Shift+Delete`) fail fast instead of hanging 60 seconds, and foreground-app detection lets `press return` work normally in browsers/editors (e.g. `msedge.exe`, `chrome.exe`, `notepad.exe`) while still blocking unconfirmed `Return` in Windows terminals/IDEs (`powershell.exe`, `cmd.exe`, `windowsterminal.exe`, `code.exe`, etc.).
 2. **Multi-monitor `freefall_observe(display=...)`**
    - `freefall_observe` returns `width`, `height`, active `display`, and a `displays` list (`index`, `id`, `main`, `x`, `y`, `width`, `height`).
    - Pass `display=1` (main), `display=2` (secondary), or `display=0` (monitor under cursor) to switch capture on the fly; subsequent `freefall_act` clicks automatically map to that monitor's virtual-screen coordinates (including negative offsets).
-3. **Windows scroll distance fix (`#3393`)**
+3. **Windows scroll distance fix (`#3393`) & optional scroll inversion**
    - Updates `src/freefall/act/windows.py` to 40 wheel units per scroll line (matching `clients/windows/src/keys.rs`), preventing 3× scroll overshoot on Windows' default 3-lines-per-notch setting.
+   - Optional `FREEFALL_INVERT_SCROLL=1` environment variable for machines using software natural/reversed wheel scrolling (e.g. Logitech Options+).
 
 ## Quick start (Windows 10/11)
 

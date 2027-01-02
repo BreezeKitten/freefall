@@ -7,6 +7,7 @@ tell agent input from real user input, like kCGEventSourceUserData on macOS.
 from __future__ import annotations
 
 import ctypes
+import os
 import re
 import time
 from ctypes import wintypes
@@ -38,6 +39,12 @@ WHEEL_DELTA = 120
 # clients/windows/src/keys.rs (40 wheel units per scroll line, issue #3393).
 LINES_PER_NOTCH = 3
 WHEEL_UNITS_PER_LINE = WHEEL_DELTA // LINES_PER_NOTCH
+
+
+def _invert_scroll() -> bool:
+    """Opt-in scroll inversion for Windows machines using natural/reversed wheel drivers."""
+    return os.environ.get("FREEFALL_INVERT_SCROLL", "").strip().lower() in {"1", "true", "yes"}
+
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -408,7 +415,8 @@ class WindowsBackend:
                 # = down (Windows wheel negative = down), horizontal positive =
                 # left (Windows HWHEEL positive = right).
                 if e.dy:
-                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=e.dy * WHEEL_UNITS_PER_LINE))
+                    sign = -1 if _invert_scroll() else 1
+                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=sign * e.dy * WHEEL_UNITS_PER_LINE))
                 if e.dx:
                     inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=-e.dx * WHEEL_UNITS_PER_LINE))
             self._dispatch(inputs)

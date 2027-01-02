@@ -1487,10 +1487,32 @@ class SessionBrain(Brain):
         s = self.executor.s
         return bool(s.target_app) and (task_mode(self) == "background" or bool(s.private_capture))
 
+    def _local_front_bundle(self):
+        """Foreground executable/bundle name for local MCP live mode, or None."""
+        s = self.executor.s
+        if not (s.local and getattr(s, "local_live", False)):
+            return None
+        try:
+            from ..act.focus import make_front_app
+
+            fa = make_front_app()
+            if fa is None:
+                return None
+            pid = fa.front_pid()
+            return fa.bundle_id(pid) if pid is not None else None
+        except Exception:
+            return None
+
     async def front_bundle(self):
+        local = self._local_front_bundle()
+        if local is not None:
+            return local
         return self._reported_app(self.executor.s.serial)
 
     def last_front_bundle(self):
+        local = self._local_front_bundle()
+        if local is not None:
+            return local
         bundle = self.executor.s.state.get("frontmost_bundle")
         return bundle if isinstance(bundle, str) else None
 
@@ -2479,8 +2501,10 @@ class SessionBrain(Brain):
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)
         # A direct batch never read the app at a turn start: its lines keep it
-        # unknown, as on main (no later reading in _plan).
-        self._plan_app_lost = True
+        # unknown, as on main (no later reading in _plan), except in local MCP
+        # live mode where we read the live foreground executable before each line.
+        local_live = self.executor.s.local and getattr(self.executor.s, "local_live", False)
+        self._plan_app_lost = not local_live
         # No task text stands behind these lines (gate.assess, `untasked`);
         # cleared when the batch ends.
         self.gate.untasked = untasked
@@ -2490,6 +2514,9 @@ class SessionBrain(Brain):
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
+                    if local_live:
+                        self._plan_app = await self.front_bundle()
+                        self._plan_app_lost = self._plan_app is None
                     if self.elements:
                         # The gate names what a pixel click lands on from this
                         # table (`_plan`, then the name and dialog floors). A

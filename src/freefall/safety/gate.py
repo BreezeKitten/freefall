@@ -2389,6 +2389,21 @@ TERMINAL_APPS = frozenset(
         "com.github.wez.wezterm",
         "co.zeit.hyper",
         "com.mitchellh.ghostty",
+        # Windows terminal executables (as WindowsFrontApp.bundle_id names them).
+        "windowsterminal.exe",
+        "wt.exe",
+        "openconsole.exe",
+        "conhost.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "mintty.exe",
+        "git-bash.exe",
+        "alacritty.exe",
+        "wezterm-gui.exe",
+        "hyper.exe",
+        "warp.exe",
+        "kitty.exe",
     }
 )
 # Front apps where a Return with unknown focus may run a shell line (macOS
@@ -2435,6 +2450,30 @@ SHELL_LINE_APPS = TERMINAL_APPS | frozenset(
         "com.parallels.desktop.console",
         "com.vmware.fusion",
         "com.utmapp.utm",
+        # Windows editors, IDEs, remote desktop and VM hosts.
+        "code.exe",
+        "code - insiders.exe",
+        "vscodium.exe",
+        "cursor.exe",
+        "windsurf.exe",
+        "zed.exe",
+        "idea64.exe",
+        "pycharm64.exe",
+        "webstorm64.exe",
+        "goland64.exe",
+        "clion64.exe",
+        "rider64.exe",
+        "phpstorm64.exe",
+        "rubymine64.exe",
+        "datagrip64.exe",
+        "studio64.exe",
+        "mstsc.exe",
+        "anydesk.exe",
+        "teamviewer.exe",
+        "parsecd.exe",
+        "vncviewer.exe",
+        "vmware.exe",
+        "virtualboxvm.exe",
     }
 )
 
