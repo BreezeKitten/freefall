@@ -13,10 +13,15 @@ An opt-in, pure-Python local live drive mode for `freefall mcp` on Windows—no 
    - Pressing **Esc twice** at any time immediately trips the kill switch, cancels in-flight actions, releases held keys/buttons, and reverts the session to `dry-run`.
    - Typing is automatically interrupted if real user input is detected mid-line.
    - `SafetyGate` remains active: dangerous shell commands (e.g. `rm -rf`, `shutdown`, etc.) are blocked, close/delete/credential shortcuts (e.g. `Alt+F4`, `Shift+Delete`) fail fast instead of hanging 60 seconds, and foreground-app detection lets `press return` work normally in browsers/editors (e.g. `msedge.exe`, `chrome.exe`, `notepad.exe`) while still blocking unconfirmed `Return` in Windows terminals/IDEs (`powershell.exe`, `cmd.exe`, `windowsterminal.exe`, `code.exe`, etc.).
-2. **Multi-monitor `freefall_observe(display=...)`**
+2. **Windows UI Automation element table + ultra-fast text-only `freefall_observe`**
+   - `freefall_observe` automatically reads visible interactive controls of the foreground Windows app via zero-dependency `ctypes` COM (`ElementFromHandleBuildCache`) and returns `front_app` + `elements` (`#1 button "OK" @(112,661) [84,653,55,16]`) mapped directly into JPEG pixel coordinates.
+   - Password fields are masked as `password "password field"` and `freefall_act` refuses `#N` actions targeting them.
+   - Pass `image=False` to skip attaching the JPEG for ultra-fast, low-token text-only inspection.
+   - `freefall_act` supports `#N` shorthand (`click #1`, `double #1`, `press #1`, `focus #1`, `type #1 "text"`) alongside batched multi-step lines (up to 12 lines per call).
+3. **Multi-monitor `freefall_observe(display=...)`**
    - `freefall_observe` returns `width`, `height`, active `display`, and a `displays` list (`index`, `id`, `main`, `x`, `y`, `width`, `height`).
    - Pass `display=1` (main), `display=2` (secondary), or `display=0` (monitor under cursor) to switch capture on the fly; subsequent `freefall_act` clicks automatically map to that monitor's virtual-screen coordinates (including negative offsets).
-3. **Windows scroll distance fix (`#3393`) & optional scroll inversion**
+4. **Windows scroll distance fix (`#3393`) & optional scroll inversion**
    - Updates `src/freefall/act/windows.py` to 40 wheel units per scroll line (matching `clients/windows/src/keys.rs`), preventing 3× scroll overshoot on Windows' default 3-lines-per-notch setting.
    - Optional `FREEFALL_INVERT_SCROLL=1` environment variable for machines using software natural/reversed wheel scrolling (e.g. Logitech Options+).
 
@@ -58,5 +63,5 @@ Point your MCP client's config (for example `~/.gemini/config/mcp_config.json` i
 ## Differences from upstream `#1510` / `#1685`
 
 - **Input path:** Uses foreground `SendInput` (`drive` mode, moves the pointer), rather than the Rust Windows client's Private + Background UI Automation mode.
-- **Element table:** Does not produce UIA `#N` element IDs; works directly with JPEG pixel coordinates returned by `freefall_observe`.
+- **Element table:** Uses lightweight `ctypes` UIA on the foreground window (`#N` expands into `SendInput` pixel clicks/types in `freefall_act`) rather than Rust's Private-mode background UIA patterns.
 - **Default behavior unchanged:** Without `FREEFALL_MCP_LIVE=1`, `freefall mcp` behaves identically to upstream (`dry-run` only).

@@ -333,6 +333,83 @@ def test_mcp_freefall_tasks_returns_json_array_when_empty():
     asyncio.run(run())
 
 
+def test_uia_clip_and_expand_element_lines_with_password_guard():
+    from freefall.act.mapping import Mapping
+    from freefall.capture.uia_win import UIElement, _clip_to_mapping, expand_element_lines
+
+    # Secondary monitor with negative Y offset (-366).
+    m2 = Mapping(1280, 720, 1920.0, -366.0, 2560.0, 1440.0, 2)
+    mapped = _clip_to_mapping((2120, -266, 2320, -166), m2)
+    assert mapped == (150, 75, 100, 50, 100, 50)
+    # Off-monitor rect is dropped.
+    assert _clip_to_mapping((0, 0, 100, 100), m2) is None
+
+    els = [
+        UIElement(n=1, role="edit", name="搜尋", cx=600, cy=100, x=500, y=85, w=200, h=30, focused=True),
+        UIElement(n=2, role="button", name="確定", cx=112, cy=661, x=84, y=653, w=55, h=16),
+        UIElement(
+            n=3, role="password", name="password field", cx=200, cy=200, x=150, y=190, w=100, h=20, password=True
+        ),
+    ]
+    expanded = expand_element_lines(['type #1 "對帳"', "press return", "press #2", "double #2"], els)
+    assert expanded == ["click 600 100", 'type "對帳"', "press return", "click 112 661", "double 112 661"]
+
+    with pytest.raises(ValueError, match="password field"):
+        expand_element_lines(['type #3 "secret"'], els)
+    with pytest.raises(ValueError, match="password field"):
+        expand_element_lines(["click #3"], els)
+    with pytest.raises(ValueError, match="unknown element #99"):
+        expand_element_lines(["click #99"], els)
+
+
+def test_local_mcp_observe_image_false_and_act_by_element_id(monkeypatch):
+    import json
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from freefall.capture.uia_win import UIElement
+    from freefall.mcp import build
+
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    _monitors, backend = _install_fakes(monkeypatch)
+
+    class _FakeFrontApp:
+        def front_pid(self):
+            return 42
+
+        def bundle_id(self, pid):
+            return "msedge.exe"
+
+    fake_els = [UIElement(n=1, role="edit", name="Search", cx=300, cy=100, x=200, y=85, w=200, h=30, focused=True)]
+    monkeypatch.setattr("freefall.act.focus.make_front_app", lambda: _FakeFrontApp())
+    monkeypatch.setattr("freefall.capture.uia_win.read_foreground_elements", lambda mapping, **kw: fake_els)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame(w=1280, h=720))
+        try:
+            async with create_connected_server_and_client_session(build(s)) as c:
+                # image=False returns lightweight JSON + UIA elements without JPEG attachment.
+                res = await c.call_tool("freefall_observe", {"image": False})
+                assert not res.isError
+                assert len(res.content) == 1
+                data = json.loads(res.content[0].text)
+                assert data["front_app"] == "msedge.exe"
+                assert data["elements"] == ['#1 edit "Search" @(300,100) [200,85,200,30] *focused']
+
+                await c.call_tool("freefall_set_mode", {"mode": "drive"})
+                act_res = await c.call_tool("freefall_act", {"lines": ['type #1 "對帳"', "press return"]})
+                assert not act_res.isError
+                assert any(e.kind == "mouse_down" for e in backend.events)
+                assert any(e.kind == "unicode" and e.text == "對帳" for e in backend.events)
+                assert any(e.kind == "key_down" and e.key == "return" for e in backend.events)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_windows_invert_scroll_env_flips_vertical_wheel(monkeypatch):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent

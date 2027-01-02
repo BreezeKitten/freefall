@@ -159,16 +159,24 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     )
 
     @m.tool()
-    async def freefall_observe(display: int | None = None):
-        """Return the latest JPEG, frame sequence, mode, label and task states.
-        In local mode, pass `display` (1 = main, 2 = secondary, 0 = under cursor) to switch displays."""
-        call_args = {} if display is None else {"display": display}
+    async def freefall_observe(display: int | None = None, elements: bool = True, image: bool = True):
+        """Return the latest JPEG (unless image=False), frame sequence, mode, label, task states,
+        and (on local Windows MCP) interactive UI elements (`#N role "name" @(x,y)`).
+        Pass `display` (1 = main, 2 = secondary, 0 = under cursor) to switch displays,
+        or `image=False` for fast text-only UI element inspection."""
+        call_args = {}
+        if display is not None:
+            call_args["display"] = display
+        if not elements:
+            call_args["elements"] = False
+        if not image:
+            call_args["image"] = False
         data = await bridge.call("observe", **call_args)
-        jpeg = data.pop("jpeg")
-        return [
-            TextContent(type="text", text=json.dumps(data)),
-            ImageContent(type="image", data=jpeg, mimeType="image/jpeg"),
-        ]
+        jpeg = data.pop("jpeg", None)
+        out = [TextContent(type="text", text=json.dumps(data, ensure_ascii=False))]
+        if image and jpeg:
+            out.append(ImageContent(type="image", data=jpeg, mimeType="image/jpeg"))
+        return out
 
     @m.tool()
     async def freefall_run_task(

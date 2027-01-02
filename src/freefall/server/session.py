@@ -532,6 +532,7 @@ class Session:
         self._active_live_killswitch = None
         self.local_monitor = None
         self.local_backend = None
+        self.local_elements = []
         self._local_loop = None
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
@@ -3271,7 +3272,6 @@ class Session:
                     await self.fresh()
                     f = self.ring.newest()
                 out = dict(
-                    jpeg=f.b64(),
                     seq=f.seq,
                     width=f.width,
                     height=f.height,
@@ -3279,6 +3279,8 @@ class Session:
                     mode=self.mode,
                     tasks=await self.call("tasks"),
                 )
+                if args.get("image", True):
+                    out["jpeg"] = f.b64()
                 if f.display is not None:
                     out["display"] = f.display.display_id
                 if self.local:
@@ -3299,6 +3301,22 @@ class Session:
                         ]
                     except Exception:
                         pass
+                    if args.get("elements", True) and sys.platform == "win32":
+                        try:
+                            from ..act.focus import make_front_app
+                            from ..act.mapping import Mapping
+                            from ..capture.uia_win import read_foreground_elements
+
+                            fa = make_front_app()
+                            if fa is not None:
+                                pid = fa.front_pid()
+                                if pid is not None and (bundle := fa.bundle_id(pid)):
+                                    out["front_app"] = bundle
+                            els = await asyncio.to_thread(read_foreground_elements, Mapping.for_frame(f))
+                            self.local_elements = els
+                            out["elements"] = [el.line() for el in els]
+                        except Exception:
+                            pass
                 return out
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
@@ -3342,9 +3360,15 @@ class Session:
                         raise ValueError("stopped by kill switch (Esc pressed twice); switch back to drive to resume")
                     self.ensure_local_live()
 
+                lines = args["lines"]
+                if self.local_live and self.local_elements and isinstance(lines, list):
+                    from ..capture.uia_win import expand_element_lines
+
+                    lines = expand_element_lines(lines, self.local_elements)
+
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    return await self.brain().raw(lines)
 
                 self.job = asyncio.create_task(act())
                 try:
