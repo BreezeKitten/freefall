@@ -34,6 +34,10 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
+# Windows default wheel scroll is 3 lines per notch (120 units), matching
+# clients/windows/src/keys.rs (40 wheel units per scroll line, issue #3393).
+LINES_PER_NOTCH = 3
+WHEEL_UNITS_PER_LINE = WHEEL_DELTA // LINES_PER_NOTCH
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -404,9 +408,9 @@ class WindowsBackend:
                 # = down (Windows wheel negative = down), horizontal positive =
                 # left (Windows HWHEEL positive = right).
                 if e.dy:
-                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=e.dy * WHEEL_DELTA))
+                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=e.dy * WHEEL_UNITS_PER_LINE))
                 if e.dx:
-                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=-e.dx * WHEEL_DELTA))
+                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=-e.dx * WHEEL_UNITS_PER_LINE))
             self._dispatch(inputs)
             return
         if e.kind in {"key_down", "key_up"}:

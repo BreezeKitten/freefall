@@ -1,0 +1,200 @@
+"""Local MCP live drive mode (FREEFALL_MCP_LIVE=1): opt-in, Esc x2 kill switch, fast safety denials."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from io import BytesIO
+
+import pytest
+from PIL import Image
+
+from freefall.config import Config
+from freefall.server.session import Session
+from freefall.types import DisplayGeometry, Frame
+
+
+def _fake_frame(seq: int = 1, w: int = 640, h: int = 360) -> Frame:
+    buf = BytesIO()
+    Image.new("RGB", (w, h), "white").save(buf, "JPEG")
+    return Frame(
+        seq=seq,
+        t=0.5,
+        width=w,
+        height=h,
+        jpeg=buf.getvalue(),
+        display=DisplayGeometry(
+            display_id=1, x=0.0, y=0.0, width_pt=float(w), height_pt=float(h), scale=1.0, is_main=True
+        ),
+    )
+
+
+class _FakeCapture:
+    def __init__(self, ring):
+        self.ring = ring
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+
+
+class _FakeMonitor:
+    def __init__(self, killswitch, on_kill=None, error=None):
+        self.killswitch = killswitch
+        self.on_kill = on_kill
+        self.error = error
+        self.user_events = 0
+        self.stopped = False
+
+    def start(self):
+        return self
+
+    def stop(self):
+        self.stopped = True
+
+
+class _RecordingBackend:
+    name = "fake-live"
+
+    def __init__(self):
+        self.events = []
+
+    def post(self, e):
+        self.events.append(e)
+
+
+def _install_fakes(monkeypatch, *, monitor_error: str | None = None):
+    monitors: list[_FakeMonitor] = []
+    backend = _RecordingBackend()
+
+    def make_monitor(ks, on_user_input=None, on_kill=None):
+        m = _FakeMonitor(ks, on_kill=on_kill, error=monitor_error)
+        monitors.append(m)
+        return m
+
+    monkeypatch.setattr("freefall.act.interrupt.UserInputMonitor", make_monitor)
+    monkeypatch.setattr("freefall.act.backend.make_input_backend", lambda live: backend)
+    return monitors, backend
+
+
+def test_local_mcp_stays_dry_run_without_opt_in(monkeypatch):
+    monkeypatch.delenv("FREEFALL_MCP_LIVE", raising=False)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame())
+        try:
+            assert s.local_live is False
+            assert s.mode == "dry-run"
+            with pytest.raises(ValueError, match="mode unavailable"):
+                await s.call("set_mode", mode="drive")
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_local_mcp_live_opt_in_click_type_and_observe_dimensions(monkeypatch):
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    monitors, backend = _install_fakes(monkeypatch)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame(seq=1, w=1280, h=720))
+        try:
+            # Starts safely in dry-run until explicitly switched to drive.
+            assert s.local_live is True
+            assert s.mode == "dry-run"
+            obs = await s.call("observe")
+            assert obs["width"] == 1280 and obs["height"] == 720 and obs["display"] == 1
+            assert obs["mode"] == "dry-run"
+
+            # Switching to drive arms the monitor and allows live input.
+            res_mode = await s.call("set_mode", mode="drive")
+            assert res_mode == {"mode": "drive"}
+            assert len(monitors) == 1 and not monitors[0].stopped
+
+            out = await s.call("act", lines=["click 100 200", 'type "hello"'])
+            assert any(e.kind == "mouse_down" for e in backend.events)
+            assert any(e.kind == "unicode" and e.text == "hello" for e in backend.events)
+            assert len(out) == 2 and all("simulated" not in line for line in out)
+        finally:
+            await s.close()
+        assert monitors[0].stopped is True
+
+    asyncio.run(run())
+
+
+def test_local_mcp_live_refuses_drive_when_monitor_fails(monkeypatch):
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    monitors, _backend = _install_fakes(monkeypatch, monitor_error="hook blocked")
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame())
+        try:
+            with pytest.raises(ValueError, match="refusing live drive without the input monitor"):
+                await s.call("set_mode", mode="drive")
+            assert s.mode == "dry-run"
+            assert monitors[0].stopped is True
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_local_mcp_live_blocks_dangerous_commands_and_fails_fast_on_confirm(monkeypatch):
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    _monitors, backend = _install_fakes(monkeypatch)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame())
+        try:
+            await s.call("set_mode", mode="drive")
+            t0 = time.monotonic()
+            out_shell = await s.call("act", lines=['type "rm -rf /"'])
+            out_close = await s.call("act", lines=["press alt+f4"])
+            elapsed = time.monotonic() - t0
+            assert elapsed < 5.0, f"confirm should fail fast instead of waiting 60s (took {elapsed:.2f}s)"
+            assert any("denied" in line for line in out_shell)
+            assert any("denied" in line for line in out_close)
+            assert backend.events == []
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_local_mcp_live_esc_twice_reverts_to_dry_run_and_can_rearm(monkeypatch):
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    monitors, backend = _install_fakes(monkeypatch)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame())
+        try:
+            await s.call("set_mode", mode="drive")
+            mon = monitors[0]
+            # Simulate Esc pressed twice within 1 second.
+            assert mon.killswitch.on_escape(10.0) is False
+            assert mon.killswitch.on_escape(10.2) is True
+            mon.on_kill()
+            await asyncio.sleep(0.05)
+            assert s.mode == "dry-run"
+            assert s.local_killswitch.stopped is True
+
+            # Re-arming drive creates a fresh killswitch and resumes live input.
+            await s.call("set_mode", mode="drive")
+            assert s.mode == "drive" and not s.local_killswitch.stopped
+            await s.call("act", lines=["click 50 50"])
+            assert any(e.kind == "mouse_down" for e in backend.events)
+        finally:
+            await s.close()
+
+    asyncio.run(run())

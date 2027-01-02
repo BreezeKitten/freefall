@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -23,6 +24,7 @@ from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import read_back_flags, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
+from ..safety.killswitch import KillSwitch
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -500,6 +502,11 @@ def cut_off_open(text: str) -> bool:
     return " ".join(text.casefold().rstrip(" .!?…").split()) in _CUT_OFF_OPEN
 
 
+def _mcp_live_enabled() -> bool:
+    """True when the local MCP session explicitly opted into live OS input."""
+    return os.environ.get("FREEFALL_MCP_LIVE", "").strip().lower() in {"1", "true", "yes"}
+
+
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None, defer_task_path=False):
         # defer_task_path: the brain's WebSocket sessions (Hub), whose create
@@ -518,8 +525,14 @@ class Session:
         # id is never reused after a reconnect (public #1039).
         self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
-        self.modes = {"dry-run"}
-        self.consent = False
+        self.local_live = self.local and _mcp_live_enabled()
+        self.modes = {"dry-run", "drive"} if self.local_live else {"dry-run"}
+        self.consent = bool(self.local_live)
+        self.local_killswitch = KillSwitch() if self.local_live else None
+        self._active_live_killswitch = None
+        self.local_monitor = None
+        self.local_backend = None
+        self._local_loop = None
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
         self._last_note_id = 0
@@ -605,7 +618,7 @@ class Session:
         # and cropped). The pointer lane needs "app": it never sees the whole
         # display.
         self.capture_mode = "screen"
-        self.confirmations = getattr(cfg, "confirmations", True)
+        self.confirmations = False if self.local_live else getattr(cfg, "confirmations", True)
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -3125,6 +3138,46 @@ class Session:
             self._typed_line = TypedLine()
         return self._typed_line
 
+    def _on_local_kill(self):
+        """Esc twice pressed while local live MCP drive mode is armed."""
+        active_ks = self._active_live_killswitch
+        if active_ks is not None:
+            active_ks.trigger("Esc pressed twice")
+        loop = self._local_loop
+        if loop is None or loop.is_closed():
+            self.mode = "dry-run"
+            return
+
+        def _handle():
+            self.mode = "dry-run"
+            asyncio.create_task(self.stop(reason="KILL SWITCH: Esc x2"))
+
+        loop.call_soon_threadsafe(_handle)
+
+    def ensure_local_live(self, *, rearm: bool = False):
+        """Lazily start the low-level Esc x2 input monitor and OS input backend."""
+        if not self.local_live:
+            raise ValueError("local live drive is not enabled (set FREEFALL_MCP_LIVE=1)")
+        self._local_loop = asyncio.get_running_loop()
+        if self.local_killswitch is None or (rearm and self.local_killswitch.stopped):
+            self.local_killswitch = KillSwitch()
+            if self.local_monitor is not None:
+                self.local_monitor.killswitch = self.local_killswitch
+        if self.local_monitor is None:
+            from ..act.interrupt import UserInputMonitor
+
+            monitor = UserInputMonitor(self.local_killswitch, on_kill=self._on_local_kill).start()
+            if monitor.error:
+                err = monitor.error
+                monitor.stop()
+                raise ValueError(f"refusing live drive without the input monitor: {err}")
+            self.local_monitor = monitor
+        if self.local_backend is None:
+            from ..act.backend import make_input_backend
+
+            self.local_backend = make_input_backend(True)
+        return self.local_backend
+
     async def close(self):
         load_task_modules()  # a session.create that failed did not load it
         # A client that is gone will never answer. Anything still waiting on it
@@ -3143,6 +3196,8 @@ class Session:
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)
+            if self.local_monitor:
+                cleanup.callback(self.local_monitor.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
@@ -3194,13 +3249,18 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
-                return dict(
+                out = dict(
                     jpeg=f.b64(),
                     seq=f.seq,
+                    width=f.width,
+                    height=f.height,
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
                 )
+                if f.display is not None:
+                    out["display"] = f.display.display_id
+                return out
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":
@@ -3214,6 +3274,8 @@ class Session:
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
+                if self.local_live and args["mode"] == "drive":
+                    self.ensure_local_live(rearm=True)
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
             case "stop":
@@ -3235,6 +3297,11 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                if self.local_live and self.mode == "drive":
+                    if self.local_killswitch and self.local_killswitch.stopped:
+                        self.mode = "dry-run"
+                        raise ValueError("stopped by kill switch (Esc pressed twice); switch back to drive to resume")
+                    self.ensure_local_live()
 
                 async def act():
                     await self.fresh()

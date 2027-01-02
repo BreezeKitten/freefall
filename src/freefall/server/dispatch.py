@@ -49,6 +49,7 @@ from ..redact import redact
 from ..typed_text import scrub as scrub_typed
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
+from ..safety.killswitch import KillSwitch
 from ..safety.gate import (
     FLOOR_UNASKED_NOTE,
     MODIFIER_KEYS,
@@ -238,6 +239,10 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        if s.local and getattr(s, "local_live", False):
+            # Local MCP live mode has no GUI confirmation card: fail fast
+            # instead of waiting 60 s for a reply that cannot arrive.
+            return False
         self.asked_cmd = s.cmd_id
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
@@ -383,7 +388,24 @@ QUIET_BLOCKED = frozenset({"stuck", "max_turns", "timeout", "error"})
 
 class WireSink(Executor):
     def __init__(self, session, scripted=False, *, provider=None):
-        super().__init__(DryRunBackend(), session.clock)
+        if session.local and getattr(session, "local_live", False) and session.mode == "drive":
+            # Per-run kill switch so a SafetyGate denial inside one batch does
+            # not poison the session's Esc x2 kill switch, while Esc x2 still
+            # stops any in-flight batch immediately via session._active_live_killswitch.
+            batch_ks = KillSwitch()
+            if session.local_killswitch and session.local_killswitch.stopped:
+                batch_ks.trigger(session.local_killswitch.reason or "Esc pressed twice")
+            session._active_live_killswitch = batch_ks
+            super().__init__(
+                session.ensure_local_live(),
+                session.clock,
+                killswitch=batch_ks,
+                live=True,
+            )
+            if session.local_monitor is not None:
+                self.user_event_count = lambda: session.local_monitor.user_events
+        else:
+            super().__init__(DryRunBackend(), session.clock)
         self.s = session
         # Set when a scripted planner drives this sink: its lines leave dry-run
         # only where `Session.scripted_ok` allows that planner. `provider` is
