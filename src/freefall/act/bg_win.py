@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 from concurrent.futures import TimeoutError as FutureTimeout
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -72,9 +73,10 @@ IID_TOGGLE = "{94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70}"
 
 
 # Chromium-based browsers raise/focus the top-level window inside
-# BrowserAccessibilityComWin::Invoke() and SelectionItemPattern::Select().
-# Routing #N clicks through PostMessageW to the child window at the UIA
-# element's center keeps the browser completely silent in the background.
+# BrowserAccessibilityComWin::Invoke(), SelectionItemPattern::Select(), and
+# ValuePattern::SetValue(). Routing #N clicks and typing through PostMessageW
+# to the child window at the UIA element's center keeps the browser completely
+# silent in the background without stealing foreground focus.
 CHROMIUM_NO_UIA_INVOKE_EXES = frozenset(
     {"msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe", "opera.exe", "arc.exe"}
 )
@@ -441,6 +443,21 @@ def _post_client_click(hwnd: int, gx: float, gy: float, *, button: str = "left",
     return "postmessage-click"
 
 
+def _post_client_type(hwnd: int, gx: float, gy: float, text: str) -> str:
+    """Click the target child window at (gx, gy) and post UTF-16 WM_CHAR messages without stealing focus."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    target = _child_at_screen_point(user32, hwnd, gx, gy)
+    _post_client_click(hwnd, gx, gy)
+    if text:
+        time.sleep(0.05)
+        normalized = text.replace("\r\n", "\n").replace("\n", "\r")
+        raw = normalized.encode("utf-16-le")
+        for i in range(0, len(raw), 2):
+            unit = raw[i] | (raw[i + 1] << 8)
+            user32.PostMessageW(target, WM_CHAR, unit, 0)
+    return "postmessage-type"
+
+
 def _uia_act_sync(
     hwnd: int, element: UIElement, mapping: Mapping, action: str, text: str | None, exe: str | None = None
 ) -> str:
@@ -449,12 +466,14 @@ def _uia_act_sync(
         raise ValueError(f"refused to act on password field #{element.n}")
     # Recompute target element's expected global center for matching / click routing.
     want_gx, want_gy = mapping.to_global(element.cx, element.cy)
-    if action in ("click", "double", "press", "focus"):
+    if action in ("click", "double", "press", "focus", "type"):
         resolved_exe = exe
         if resolved_exe is None:
             info = get_window_info(hwnd)
             resolved_exe = info.exe if info is not None else ""
         if resolved_exe.lower() in CHROMIUM_NO_UIA_INVOKE_EXES:
+            if action == "type":
+                return _post_client_type(hwnd, want_gx, want_gy, text or "")
             return _post_client_click(hwnd, want_gx, want_gy, double=(action == "double"))
 
     ctx = _get_thread_uia()

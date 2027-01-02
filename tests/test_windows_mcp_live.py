@@ -518,19 +518,26 @@ def test_chromium_background_click_skips_uia_invoke_to_avoid_focus_steal(monkeyp
     from freefall.capture.uia_win import UIElement
 
     posted = []
+    typed = []
 
     def fake_post(hwnd, gx, gy, *, button="left", double=False):
         posted.append((hwnd, gx, gy, button, double))
         return "postmessage-dblclick" if double else "postmessage-click"
 
+    def fake_type(hwnd, gx, gy, text):
+        typed.append((hwnd, gx, gy, text))
+        return "postmessage-type"
+
     def fail_uia():
-        raise AssertionError("Chromium background click must not call UIA Invoke")
+        raise AssertionError("Chromium background click/type must not call UIA Invoke/SetValue")
 
     monkeypatch.setattr(bg_win, "_post_client_click", fake_post)
+    monkeypatch.setattr(bg_win, "_post_client_type", fake_type)
     monkeypatch.setattr(bg_win, "_get_thread_uia", fail_uia)
 
     mapping = Mapping.for_frame(_fake_frame(w=1280, h=688))
     el = UIElement(n=42, role="link", name="美食", cx=83, cy=319, x=40, y=300, w=86, h=38)
+    edit = UIElement(n=1, role="edit", name="社群或主題", cx=505, cy=541, x=398, y=528, w=214, h=27)
     pw = UIElement(n=99, role="password", name="password field", cx=100, cy=100, x=50, y=90, w=100, h=20, password=True)
 
     via = bg_win._uia_act_sync(67676, el, mapping, "click", None, exe="msedge.exe")
@@ -541,8 +548,39 @@ def test_chromium_background_click_skips_uia_invoke_to_avoid_focus_steal(monkeyp
     assert via2 == "postmessage-dblclick"
     assert len(posted) == 2 and posted[1][4] is True
 
+    via3 = bg_win._uia_act_sync(67676, edit, mapping, "type", "AI Threads測試", exe="msedge.exe")
+    assert via3 == "postmessage-type"
+    assert len(typed) == 1 and typed[0][0] == 67676 and typed[0][3] == "AI Threads測試"
+
     with pytest.raises(ValueError, match="password field"):
         bg_win._uia_act_sync(67676, pw, mapping, "click", None, exe="msedge.exe")
+    with pytest.raises(ValueError, match="password field"):
+        bg_win._uia_act_sync(67676, pw, mapping, "type", "secret", exe="msedge.exe")
+
+
+def test_post_client_type_posts_utf16_wm_char_without_focus_steal(monkeypatch):
+    import ctypes
+
+    from freefall.act import bg_win
+
+    clicked = []
+    posted = []
+
+    class _FakeUser32:
+        def PostMessageW(self, hwnd, msg, wparam, lparam):
+            posted.append((hwnd, msg, wparam, lparam))
+            return 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kw: _FakeUser32())
+    monkeypatch.setattr(bg_win, "_child_at_screen_point", lambda u32, hwnd, gx, gy: hwnd)
+    monkeypatch.setattr(bg_win, "_post_client_click", lambda hwnd, gx, gy, **kw: clicked.append((hwnd, gx, gy)))
+    monkeypatch.setattr(bg_win.time, "sleep", lambda _s: None)
+
+    via = bg_win._post_client_type(67676, 3500.0, 400.0, "hi測\n🎉")
+    assert via == "postmessage-type"
+    assert clicked == [(67676, 3500.0, 400.0)]
+    expected_units = [int.from_bytes("hi測\r🎉".encode("utf-16-le")[i : i + 2], "little") for i in range(0, 12, 2)]
+    assert [(m[0], m[1], m[2]) for m in posted] == [(67676, bg_win.WM_CHAR, u) for u in expected_units]
 
 
 def test_document_rect_offset_fixes_mixed_dpi_chromium_shift():
