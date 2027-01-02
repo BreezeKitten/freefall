@@ -168,7 +168,9 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Return the latest JPEG (unless image=False), frame sequence, mode, label, task states,
         and (on local Windows MCP) interactive UI elements (`#N role "name" @(x,y)`).
         Pass `window` (exe name or title substring, e.g. "Calculator", "msedge", "notepad") to bind
-        Private + Background capture to that single window (works even when covered; pass "" to unbind).
+        Private + Background capture to that single window (works even when covered for native apps;
+        Chromium browsers like Edge/Chrome pause rendering when 100% occluded, so keep them visible
+        on another monitor or side-by-side; pass "" to unbind).
         Pass `display` (1 = main, 2 = secondary, 0 = under cursor) to switch displays,
         or `image=False` for fast text-only UI element inspection."""
         call_args = {}
@@ -222,8 +224,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
         """Run validated command lines in order through safety in the current mode. Coordinates are
-        JPEG pixels. At most 12 lines per call (the shared act cap); a longer batch is refused
-        whole and no line runs."""
+        JPEG pixels; for `scroll x y dx dy`, positive `dy` scrolls down and negative `dy` scrolls up.
+        At most 12 lines per call (the shared act cap); a longer batch is refused whole and no line runs."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()
