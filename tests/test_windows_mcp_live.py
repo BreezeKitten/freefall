@@ -410,6 +410,95 @@ def test_local_mcp_observe_image_false_and_act_by_element_id(monkeypatch):
     asyncio.run(run())
 
 
+def test_find_window_prefers_exact_exe_then_title():
+    from freefall.act.bg_win import WindowInfo, find_window
+
+    wins = [
+        WindowInfo(10, 100, "msedge.exe", "Calculator Docs - Edge", 0, 0, 1200, 800),
+        WindowInfo(20, 200, "calculatorapp.exe", "小算盤", 100, 100, 420, 600),
+        WindowInfo(30, 300, "notepad.exe", "未命名 - 記事本", 200, 200, 800, 600),
+    ]
+    assert find_window("CalculatorApp", wins).hwnd == 20
+    assert find_window("notepad.exe", wins).hwnd == 30
+    assert find_window("小算盤", wins).hwnd == 20
+    assert find_window("nonexistent", wins) is None
+
+
+def test_local_mcp_background_mode_binds_window_and_acts_without_sendinput(monkeypatch):
+    import json
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from freefall.act.bg_win import WindowInfo
+    from freefall.capture.uia_win import UIElement
+    from freefall.mcp import build
+
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    _monitors, backend = _install_fakes(monkeypatch)
+    win = WindowInfo(777, 4242, "calculatorapp.exe", "小算盤", 100, 100, 420, 600)
+    fake_els = [
+        UIElement(n=1, role="button", name="七", cx=60, cy=250, x=30, y=230, w=60, h=40),
+        UIElement(n=2, role="edit", name="輸入", cx=150, cy=80, x=40, y=60, w=220, h=40),
+        UIElement(n=3, role="password", name="password field", cx=150, cy=140, x=40, y=120, w=220, h=40, password=True),
+    ]
+    bg_calls = []
+
+    monkeypatch.setattr("freefall.act.bg_win.find_window", lambda q: win if "calc" in q.lower() else None)
+    monkeypatch.setattr("freefall.act.bg_win.get_window_info", lambda hwnd: win if hwnd == 777 else None)
+    monkeypatch.setattr(
+        "freefall.act.bg_win.capture_window_frame",
+        lambda hwnd, clock, **kw: (_fake_frame(seq=kw.get("seq", 1), w=320, h=500), win),
+    )
+    monkeypatch.setattr("freefall.capture.uia_win.read_foreground_elements", lambda mapping, **kw: fake_els)
+
+    def fake_bg_act(hwnd, el, mapping, action, text=None):
+        bg_calls.append((hwnd, el.n, action, text))
+        return "uia-value" if action == "type" else "uia-invoke"
+
+    monkeypatch.setattr("freefall.act.bg_win.background_act_element", fake_bg_act)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        s.capture = _FakeCapture(s.ring)
+        s.ring.push(_fake_frame())
+        try:
+            async with create_connected_server_and_client_session(build(s)) as c:
+                # Background mode refuses to act before a window is bound.
+                mode_res = await c.call_tool("freefall_set_mode", {"mode": "background"})
+                assert not mode_res.isError
+                assert json.loads(mode_res.content[0].text) == {"mode": "background"}
+                unbound = await c.call_tool("freefall_act", {"lines": ["click #1"]})
+                assert unbound.isError and "bound window" in unbound.content[0].text
+
+                # Bind Calculator in Private + Background mode without JPEG.
+                obs = await c.call_tool("freefall_observe", {"window": "CalculatorApp", "image": False})
+                assert not obs.isError and len(obs.content) == 1
+                data = json.loads(obs.content[0].text)
+                assert data["window"]["exe"] == "calculatorapp.exe"
+                assert len(data["elements"]) == 3
+
+                # Background click + type route through UIA patterns, NEVER SendInput.
+                act = await c.call_tool("freefall_act", {"lines": ["click #1", 'type #2 "對帳"', "wait 10"]})
+                assert not act.isError
+                assert bg_calls == [(777, 1, "click", None), (777, 2, "type", "對帳")]
+                assert backend.events == []
+
+                # Password fields and dangerous shell text stay blocked in background mode.
+                pw_res = await c.call_tool("freefall_act", {"lines": ['type #3 "secret"']})
+                assert "denied" in pw_res.content[0].text
+                rm_res = await c.call_tool("freefall_act", {"lines": ['type #2 "rm -rf /"']})
+                assert "denied" in rm_res.content[0].text
+                assert len(bg_calls) == 2
+
+                # Empty window="" unbinds back to display capture.
+                await c.call_tool("freefall_observe", {"window": "", "image": False})
+                assert s.local_window_hwnd is None
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_windows_invert_scroll_env_flips_vertical_wheel(monkeypatch):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent

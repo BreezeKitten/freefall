@@ -6,13 +6,14 @@ An opt-in, pure-Python local live drive mode for `freefall mcp` on Windows—no 
 
 ## What this branch adds
 
-1. **Opt-in local live drive (`FREEFALL_MCP_LIVE=1`)**
-   - Sessions still start safely in `dry-run` mode until the MCP client explicitly calls `freefall_set_mode("drive")`.
-   - Uses Freefall's built-in Python `WindowsBackend` (`SendInput`) and low-level `UserInputMonitor` (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`).
-   - Refuses `drive` mode if the input monitor hook cannot be installed.
+1. **Opt-in local live modes (`FREEFALL_MCP_LIVE=1`): `background` + `drive`**
+   - Sessions still start safely in `dry-run` mode until the MCP client explicitly calls `freefall_set_mode("background")` or `freefall_set_mode("drive")`.
+   - **Private + Background mode (`mode="background"` + `freefall_observe(window="...")`)**: binds a single window by executable name or title (e.g. `"CalculatorApp"`, `"notepad"`, `"msedge"`), captures it via Win32 `PrintWindow` even when covered by other windows, and acts through Windows UI Automation patterns (`InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern`) or posted messages **without moving your mouse cursor or stealing foreground focus**.
+   - **Drive mode (`mode="drive"`)**: uses Freefall's built-in Python `WindowsBackend` (`SendInput`) and low-level `UserInputMonitor` (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`).
+   - Refuses live modes if the input monitor hook cannot be installed.
    - Pressing **Esc twice** at any time immediately trips the kill switch, cancels in-flight actions, releases held keys/buttons, and reverts the session to `dry-run`.
    - Typing is automatically interrupted if real user input is detected mid-line.
-   - `SafetyGate` remains active: dangerous shell commands (e.g. `rm -rf`, `shutdown`, etc.) are blocked, close/delete/credential shortcuts (e.g. `Alt+F4`, `Shift+Delete`) fail fast instead of hanging 60 seconds, and foreground-app detection lets `press return` work normally in browsers/editors (e.g. `msedge.exe`, `chrome.exe`, `notepad.exe`) while still blocking unconfirmed `Return` in Windows terminals/IDEs (`powershell.exe`, `cmd.exe`, `windowsterminal.exe`, `code.exe`, etc.).
+   - `SafetyGate` remains active in both modes: dangerous shell commands (e.g. `rm -rf`, `shutdown`, etc.) are blocked, close/delete/credential shortcuts (e.g. `Alt+F4`, `Shift+Delete`) fail fast instead of hanging 60 seconds, and foreground-app detection lets `press return` work normally in browsers/editors (e.g. `msedge.exe`, `chrome.exe`, `notepad.exe`) while still blocking unconfirmed `Return` in Windows terminals/IDEs (`powershell.exe`, `cmd.exe`, `windowsterminal.exe`, `code.exe`, etc.).
 2. **Windows UI Automation element table + ultra-fast text-only `freefall_observe`**
    - `freefall_observe` automatically reads visible interactive controls of the foreground Windows app via zero-dependency `ctypes` COM (`ElementFromHandleBuildCache`) and returns `front_app` + `elements` (`#1 button "OK" @(112,661) [84,653,55,16]`) mapped directly into JPEG pixel coordinates.
    - Password fields are masked as `password "password field"` and `freefall_act` refuses `#N` actions targeting them.
@@ -62,6 +63,6 @@ Point your MCP client's config (for example `~/.gemini/config/mcp_config.json` i
 
 ## Differences from upstream `#1510` / `#1685`
 
-- **Input path:** Uses foreground `SendInput` (`drive` mode, moves the pointer), rather than the Rust Windows client's Private + Background UI Automation mode.
-- **Element table:** Uses lightweight `ctypes` UIA on the foreground window (`#N` expands into `SendInput` pixel clicks/types in `freefall_act`) rather than Rust's Private-mode background UIA patterns.
+- **Input paths:** Supports both pure-Python **Private + Background mode** (`PrintWindow` single-window capture + UIA `Invoke`/`Toggle`/`Select`/`Value` patterns without moving the cursor) and foreground `SendInput` (`drive` mode for canvas apps / global shortcuts).
+- **Element table:** Uses zero-dependency `ctypes` UIA (`ElementFromHandleBuildCache`) on either the bound background window or the foreground window, with password fields masked and blocked.
 - **Default behavior unchanged:** Without `FREEFALL_MCP_LIVE=1`, `freefall mcp` behaves identically to upstream (`dry-run` only).

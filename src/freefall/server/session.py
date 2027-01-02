@@ -526,13 +526,15 @@ class Session:
         self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
         self.local_live = self.local and _mcp_live_enabled()
-        self.modes = {"dry-run", "drive"} if self.local_live else {"dry-run"}
+        self.modes = {"dry-run", "background", "drive"} if self.local_live else {"dry-run"}
         self.consent = bool(self.local_live)
         self.local_killswitch = KillSwitch() if self.local_live else None
         self._active_live_killswitch = None
         self.local_monitor = None
         self.local_backend = None
         self.local_elements = []
+        self.local_window_hwnd: int | None = None
+        self.local_window_info = None
         self._local_loop = None
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
@@ -3238,6 +3240,131 @@ class Session:
         ).start()
         return target, True
 
+    async def _run_local_background_act(self, lines: list[str]) -> list[str]:
+        """Run `freefall_act` lines against the bound background window without moving the mouse."""
+        import re
+
+        from ..act.bg_win import (
+            background_act_element,
+            background_click_point,
+            background_scroll,
+            get_window_info,
+        )
+        from ..act.mapping import Mapping
+        from ..commands import MAX_ACT_LINES, Command, parse_line
+        from ..safety.gate import SafetyGate
+
+        if not isinstance(lines, list) or not lines:
+            raise ValueError("need at least one command")
+        if any(not isinstance(line, str) for line in lines):
+            raise ValueError("invalid command batch: every line must be a string")
+        if len(lines) > MAX_ACT_LINES:
+            raise ValueError(
+                f"invalid command batch: {len(lines)} lines; one act call takes at most {MAX_ACT_LINES} and none ran"
+            )
+        hwnd = self.local_window_hwnd
+        if not hwnd:
+            raise ValueError("background mode requires a bound window: call freefall_observe(window='...') first")
+        info = await asyncio.to_thread(get_window_info, hwnd)
+        if info is None:
+            self.local_window_hwnd = None
+            self.local_window_info = None
+            raise ValueError("bound window is closed or minimized; restore it and call freefall_observe(window='...')")
+        frame = self.ring.newest()
+        if frame is None:
+            raise ValueError("no screen frame")
+        mapping = Mapping.for_frame(frame)
+        by_id = {el.n: el for el in self.local_elements}
+        gate = SafetyGate(None, live=True, confirmations=False, platform=self.platform)
+
+        el_click_re = re.compile(r"^\s*(click|double|press|focus)\s+#(\d+)\s*$", re.I)
+        el_type_re = re.compile(r"^\s*type\s+#(\d+)\s+(.+)$", re.I)
+        results: list[str] = []
+
+        for raw in lines:
+            if self.local_killswitch and self.local_killswitch.stopped:
+                self.mode = "dry-run"
+                results.append(f"{raw} (stopped by kill switch)")
+                break
+            if "\n" in raw or "\r" in raw:
+                raise ValueError("invalid command batch")
+
+            if m := el_click_re.match(raw):
+                verb = m.group(1).lower()
+                el = by_id.get(int(m.group(2)))
+                if el is None:
+                    results.append(f"{raw} (error: unknown element #{m.group(2)}; call freefall_observe to refresh)")
+                    break
+                if el.password:
+                    results.append(f"{raw} (denied: password field #{el.n})")
+                    break
+                via = await asyncio.to_thread(background_act_element, hwnd, el, mapping, verb)
+                results.append(f"{raw} (ok, via={via})")
+                continue
+
+            if m := el_type_re.match(raw):
+                el = by_id.get(int(m.group(1)))
+                if el is None:
+                    results.append(f"{raw} (error: unknown element #{m.group(1)}; call freefall_observe to refresh)")
+                    break
+                if el.password:
+                    results.append(f"{raw} (denied: password field #{el.n})")
+                    break
+                parsed_type = parse_line(f"type {m.group(2).strip()}", width=frame.width, height=frame.height)
+                if not isinstance(parsed_type, Command) or parsed_type.verb != "type":
+                    raise ValueError(f"invalid type command: {raw!r}")
+                verdict = await gate.assess(parsed_type, context="", app=info.exe)
+                verdict = gate.in_order_verdict(parsed_type, verdict)
+                if verdict.action != "allow":
+                    results.append(f"{raw} (denied: {verdict.reason})")
+                    break
+                via = await asyncio.to_thread(
+                    background_act_element, hwnd, el, mapping, "type", parsed_type.args.get("text", "")
+                )
+                results.append(f"{raw} (ok, via={via})")
+                continue
+
+            cmd = parse_line(raw, width=frame.width, height=frame.height)
+            if not isinstance(cmd, Command):
+                raise ValueError(f"invalid command: {raw!r}")
+            verdict = await gate.assess(cmd, context="", app=info.exe)
+            verdict = gate.in_order_verdict(cmd, verdict)
+            if verdict.action != "allow":
+                results.append(f"{raw} (denied: {verdict.reason})")
+                break
+
+            if cmd.verb == "wait":
+                await asyncio.sleep(cmd.args["ms"] / 1000.0)
+                results.append(f"{raw} (ok)")
+            elif cmd.verb in ("click", "double"):
+                via = await asyncio.to_thread(
+                    background_click_point,
+                    hwnd,
+                    mapping,
+                    cmd.args["x"],
+                    cmd.args["y"],
+                    button=cmd.args.get("button", "left"),
+                    double=cmd.verb == "double",
+                )
+                results.append(f"{raw} (ok, via={via})")
+            elif cmd.verb == "scroll":
+                via = await asyncio.to_thread(
+                    background_scroll,
+                    hwnd,
+                    mapping,
+                    cmd.args["x"],
+                    cmd.args["y"],
+                    cmd.args["dx"],
+                    cmd.args["dy"],
+                )
+                results.append(f"{raw} (ok, via={via})")
+            else:
+                results.append(
+                    f"{raw} (refused: background mode acts on #N elements, clicks, scrolls, and waits without stealing focus; use drive mode for global shortcuts)"
+                )
+                break
+        return results
+
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
@@ -3246,12 +3373,49 @@ class Session:
             if args.get("key") is None and (listed := queue.split(args.get("text") or "")) and not listed.items:
                 raise queue.AllChecked()
         switched_display_prev_seq = None
-        if self.local and op == "observe" and args.get("display") is not None:
+        bound_window_frame = None
+        if self.local and op == "observe" and sys.platform == "win32" and "window" in args:
+            win_query = args["window"]
+            if not win_query:
+                self.local_window_hwnd = None
+                self.local_window_info = None
+                if not self.capture:
+                    self._start_local_capture(self.cfg.display)
+            else:
+                from ..act.bg_win import find_window, list_windows
+
+                found = await asyncio.to_thread(find_window, str(win_query))
+                if found is None:
+                    avail = ", ".join(f"{w.exe}:{w.title[:30]}" for w in await asyncio.to_thread(list_windows, 12))
+                    raise ValueError(f"window not found: {win_query!r} (visible: {avail or 'none'})")
+                self.local_window_hwnd = found.hwnd
+                self.local_window_info = found
+        if self.local and op == "observe" and self.local_window_hwnd and sys.platform == "win32":
+            from ..act.bg_win import capture_window_frame
+
+            f_win, info = await asyncio.to_thread(
+                capture_window_frame,
+                self.local_window_hwnd,
+                self.clock,
+                seq=self.ring.seq + 1,
+                max_edge=self.cfg.max_edge,
+                jpeg_quality=self.cfg.jpeg_quality,
+            )
+            self.local_window_info = info
+            bound_window_frame = self.ring.push(f_win)
+        elif self.local and op == "observe" and args.get("display") is not None:
+            self.local_window_hwnd = None
+            self.local_window_info = None
             prev_seq = self.ring.seq
             _target, switched = self._start_local_capture(int(args["display"]))
             if switched:
                 switched_display_prev_seq = prev_seq
-        elif self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
+        elif (
+            self.local
+            and op in ("observe", "run_task", "act", "decide")
+            and not self.capture
+            and not self.local_window_hwnd
+        ):
             self._start_local_capture(self.cfg.display)
         if op in ("act", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
@@ -3262,7 +3426,9 @@ class Session:
             raise ValueError("no screen frame")
         match op:
             case "observe":
-                if switched_display_prev_seq is not None:
+                if bound_window_frame is not None:
+                    f = bound_window_frame
+                elif switched_display_prev_seq is not None:
                     f = await self.ring.wait_for(lambda fr: fr.seq > switched_display_prev_seq, timeout=5.0)
                     if f is None:
                         raise ValueError("no screen frame after switching display")
@@ -3281,38 +3447,53 @@ class Session:
                 )
                 if args.get("image", True):
                     out["jpeg"] = f.b64()
-                if f.display is not None:
+                if self.local_window_info is not None and bound_window_frame is not None:
+                    out["window"] = self.local_window_info.to_dict()
+                    out["front_app"] = self.local_window_info.exe
+                elif f.display is not None:
                     out["display"] = f.display.display_id
                 if self.local:
-                    try:
-                        from ..capture.displays import list_displays
+                    if bound_window_frame is None:
+                        try:
+                            from ..capture.displays import list_displays
 
-                        out["displays"] = [
-                            dict(
-                                index=idx,
-                                id=d.display_id,
-                                main=d.is_main,
-                                x=int(d.x),
-                                y=int(d.y),
-                                width=int(d.width_pt),
-                                height=int(d.height_pt),
-                            )
-                            for idx, d in enumerate(list_displays(), 1)
-                        ]
-                    except Exception:
-                        pass
+                            out["displays"] = [
+                                dict(
+                                    index=idx,
+                                    id=d.display_id,
+                                    main=d.is_main,
+                                    x=int(d.x),
+                                    y=int(d.y),
+                                    width=int(d.width_pt),
+                                    height=int(d.height_pt),
+                                )
+                                for idx, d in enumerate(list_displays(), 1)
+                            ]
+                        except Exception:
+                            pass
                     if args.get("elements", True) and sys.platform == "win32":
                         try:
+                            from ..act.bg_win import list_windows
                             from ..act.focus import make_front_app
                             from ..act.mapping import Mapping
                             from ..capture.uia_win import read_foreground_elements
 
-                            fa = make_front_app()
-                            if fa is not None:
-                                pid = fa.front_pid()
-                                if pid is not None and (bundle := fa.bundle_id(pid)):
-                                    out["front_app"] = bundle
-                            els = await asyncio.to_thread(read_foreground_elements, Mapping.for_frame(f))
+                            if bound_window_frame is None:
+                                fa = make_front_app()
+                                if fa is not None:
+                                    pid = fa.front_pid()
+                                    if pid is not None and (bundle := fa.bundle_id(pid)):
+                                        out["front_app"] = bundle
+                                out["windows"] = [
+                                    {"exe": w.exe, "title": w.title} for w in await asyncio.to_thread(list_windows, 15)
+                                ]
+                                els = await asyncio.to_thread(read_foreground_elements, Mapping.for_frame(f))
+                            else:
+                                els = await asyncio.to_thread(
+                                    read_foreground_elements,
+                                    Mapping.for_frame(f),
+                                    hwnd=self.local_window_hwnd,
+                                )
                             self.local_elements = els
                             out["elements"] = [el.line() for el in els]
                         except Exception:
@@ -3331,7 +3512,7 @@ class Session:
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
-                if self.local_live and args["mode"] == "drive":
+                if self.local_live and args["mode"] in ("drive", "background"):
                     self.ensure_local_live(rearm=True)
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
@@ -3354,11 +3535,15 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
-                if self.local_live and self.mode == "drive":
+                if self.local_live and self.mode in ("drive", "background"):
                     if self.local_killswitch and self.local_killswitch.stopped:
                         self.mode = "dry-run"
-                        raise ValueError("stopped by kill switch (Esc pressed twice); switch back to drive to resume")
+                        raise ValueError(
+                            "stopped by kill switch (Esc pressed twice); switch back to live mode to resume"
+                        )
                     self.ensure_local_live()
+                if self.local_live and self.mode == "background":
+                    return await self._run_local_background_act(args["lines"])
 
                 lines = args["lines"]
                 if self.local_live and self.local_elements and isinstance(lines, list):

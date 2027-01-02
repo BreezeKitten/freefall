@@ -159,14 +159,23 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     )
 
     @m.tool()
-    async def freefall_observe(display: int | None = None, elements: bool = True, image: bool = True):
+    async def freefall_observe(
+        display: int | None = None,
+        window: str | None = None,
+        elements: bool = True,
+        image: bool = True,
+    ):
         """Return the latest JPEG (unless image=False), frame sequence, mode, label, task states,
         and (on local Windows MCP) interactive UI elements (`#N role "name" @(x,y)`).
+        Pass `window` (exe name or title substring, e.g. "Calculator", "msedge", "notepad") to bind
+        Private + Background capture to that single window (works even when covered; pass "" to unbind).
         Pass `display` (1 = main, 2 = secondary, 0 = under cursor) to switch displays,
         or `image=False` for fast text-only UI element inspection."""
         call_args = {}
         if display is not None:
             call_args["display"] = display
+        if window is not None:
+            call_args["window"] = window
         if not elements:
             call_args["elements"] = False
         if not image:
