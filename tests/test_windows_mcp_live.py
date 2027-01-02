@@ -277,12 +277,13 @@ def test_local_mcp_live_allows_return_in_browser_but_blocks_in_windows_terminal(
     async def run():
         s = Session(Config(provider="fake", decider="local"))
         s.capture = _FakeCapture(s.ring)
-        s.ring.push(_fake_frame())
+        s.ring.push(_fake_frame(w=1280, h=720))
         try:
             await s.call("set_mode", mode="drive")
-            # Browser address bar: typing a URL and pressing Return works.
-            out_edge = await s.call("act", lines=['type "https://www.threads.com"', "press return"])
+            # Browser address bar & search box: click + CJK type + Return works.
+            out_edge = await s.call("act", lines=["click 1120 100", 'type "對帳"', "press Return"])
             assert not any("denied" in line for line in out_edge)
+            assert any(e.kind == "unicode" and e.text == "對帳" for e in backend.events)
             assert any(e.kind == "key_down" and e.key == "return" for e in backend.events)
 
             # Windows terminals / IDEs: Return with unknown focus is still blocked fast.
@@ -294,6 +295,40 @@ def test_local_mcp_live_allows_return_in_browser_but_blocks_in_windows_terminal(
                 assert not any(e.kind == "key_down" and e.key == "return" for e in backend.events)
         finally:
             await s.close()
+
+    asyncio.run(run())
+
+
+def test_openai_decisions_missing_key_raises_provider_error(monkeypatch):
+    from freefall.decide.base import Question
+    from freefall.decide.openai_decisions import OpenAIDecisions
+    from freefall.providers.base import ProviderError
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    decider = OpenAIDecisions()
+    with pytest.raises(ProviderError, match="OPENAI_API_KEY"):
+        asyncio.run(decider.decide([Question(name="q", kind="predicate", instructions="Is it visible?")]))
+
+
+def test_mcp_freefall_tasks_returns_json_array_when_empty():
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from freefall.mcp import build
+
+    class _EmptyBridge:
+        async def call(self, op, **args):
+            assert op == "tasks"
+            return []
+
+        async def close(self):
+            pass
+
+    async def run():
+        async with create_connected_server_and_client_session(build(_EmptyBridge())) as c:
+            res = await c.call_tool("freefall_tasks", {})
+            assert not res.isError
+            assert len(res.content) == 1
+            assert res.content[0].text == "[]"
 
     asyncio.run(run())
 

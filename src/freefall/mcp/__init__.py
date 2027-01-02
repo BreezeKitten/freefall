@@ -196,11 +196,11 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("task_status", id=id)
 
     @m.tool()
-    async def freefall_tasks() -> list[dict]:
+    async def freefall_tasks():
         """List this session's active, queued, done and stopped tasks. Each has `outcome`:
         "needs_input" (done on a question for the user: bring it back to them), "completed",
         "stopped", or null while active or queued."""
-        return await bridge.call("tasks")
+        return [TextContent(type="text", text=json.dumps(await bridge.call("tasks")))]
 
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:

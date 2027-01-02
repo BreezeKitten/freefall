@@ -6,6 +6,7 @@ from time import perf_counter
 import httpx
 
 from ..providers._http import client
+from ..providers.base import ProviderError
 from ..providers.openai_responses import image_part
 from .base import MalformedDecision, http_refusal
 from .structured import answers, levels, validate
@@ -41,7 +42,9 @@ class OpenAIDecisions:
             "input": [{"role": "user", "content": parts}],
             "questions": [question(q) for q in questions],
         }
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        if not key:
+            raise ProviderError("no OpenAI API key (set OPENAI_API_KEY, or use FREEFALL_DECIDER=local)")
         # Pooled per base URL: risk, step_done and replan questions reuse one
         # warm TLS connection instead of a fresh handshake per call.
         response = await client(self.base_url).post(
