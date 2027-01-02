@@ -535,6 +535,7 @@ class Session:
         self.local_elements = []
         self.local_window_hwnd: int | None = None
         self.local_window_info = None
+        self.local_window_frame = None
         self._local_loop = None
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
@@ -3249,6 +3250,7 @@ class Session:
             background_click_point,
             background_scroll,
             get_window_info,
+            window_meta_frame,
         )
         from ..act.mapping import Mapping
         from ..commands import MAX_ACT_LINES, Command, parse_line
@@ -3269,10 +3271,28 @@ class Session:
         if info is None:
             self.local_window_hwnd = None
             self.local_window_info = None
+            self.local_window_frame = None
             raise ValueError("bound window is closed or minimized; restore it and call freefall_observe(window='...')")
-        frame = self.ring.newest()
-        if frame is None:
-            raise ValueError("no screen frame")
+        frame = self.local_window_frame
+        f_disp = frame.display if frame is not None else None
+        if (
+            frame is None
+            or frame.meta.get("hwnd") != hwnd
+            or f_disp is None
+            or int(f_disp.x) != info.left
+            or int(f_disp.y) != info.top
+            or int(f_disp.width_pt) != info.width
+            or int(f_disp.height_pt) != info.height
+        ):
+            frame, info = await asyncio.to_thread(
+                window_meta_frame,
+                hwnd,
+                self.clock,
+                seq=self.ring.seq + 1,
+                max_edge=self.cfg.max_edge,
+            )
+            self.local_window_info = info
+            self.local_window_frame = frame
         mapping = Mapping.for_frame(frame)
         by_id = {el.n: el for el in self.local_elements}
         gate = SafetyGate(None, live=True, confirmations=False, platform=self.platform)
@@ -3379,6 +3399,7 @@ class Session:
             if not win_query:
                 self.local_window_hwnd = None
                 self.local_window_info = None
+                self.local_window_frame = None
                 if not self.capture:
                     self._start_local_capture(self.cfg.display)
             else:
@@ -3388,8 +3409,12 @@ class Session:
                 if found is None:
                     avail = ", ".join(f"{w.exe}:{w.title[:30]}" for w in await asyncio.to_thread(list_windows, 12))
                     raise ValueError(f"window not found: {win_query!r} (visible: {avail or 'none'})")
+                if self.capture is not None:
+                    self.capture.stop()
+                    self.capture = None
                 self.local_window_hwnd = found.hwnd
                 self.local_window_info = found
+                self.local_window_frame = None
         if self.local and op == "observe" and self.local_window_hwnd and sys.platform == "win32":
             from ..act.bg_win import capture_window_frame, window_meta_frame
 
@@ -3411,10 +3436,12 @@ class Session:
                     max_edge=self.cfg.max_edge,
                 )
             self.local_window_info = info
+            self.local_window_frame = f_win
             bound_window_frame = self.ring.push(f_win)
         elif self.local and op == "observe" and args.get("display") is not None:
             self.local_window_hwnd = None
             self.local_window_info = None
+            self.local_window_frame = None
             prev_seq = self.ring.seq
             _target, switched = self._start_local_capture(int(args["display"]))
             if switched:

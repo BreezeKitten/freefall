@@ -595,6 +595,96 @@ def test_background_scroll_ignores_invert_scroll_env(monkeypatch):
     assert delta < 0  # dy > 0 = scroll down = negative WM_MOUSEWHEEL delta
 
 
+def test_background_act_uses_bound_window_frame_not_display_ring(monkeypatch):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from freefall.act.bg_win import WindowInfo
+    from freefall.capture.uia_win import UIElement
+    from freefall.mcp import build
+    from freefall.types import DisplayGeometry, Frame
+
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    _install_fakes(monkeypatch)
+    edge = WindowInfo(67676, 15856, "msedge.exe", "搜尋 • Threads - Edge", 1920, -366, 4480, 1014)
+    edge_disp = DisplayGeometry(0, 1920.0, -366.0, 2560.0, 1380.0, 1.0, False)
+    edge_frame = Frame(
+        jpeg=b"",
+        width=1280,
+        height=690,
+        t=1.0,
+        seq=2,
+        display=edge_disp,
+        changed=False,
+        meta={"backend": "window-meta", "hwnd": 67676, "exe": "msedge.exe"},
+    )
+    fake_els = [
+        UIElement(n=7, role="edit", name="地址和搜尋列", cx=575, cy=37, x=65, y=30, w=1021, h=15),
+        UIElement(n=40, role="link", name="個人檔案", cx=78, cy=213, x=9, y=203, w=138, h=20),
+    ]
+    seen_origins = []
+
+    monkeypatch.setattr("freefall.act.bg_win.find_window", lambda q: edge)
+    monkeypatch.setattr("freefall.act.bg_win.get_window_info", lambda hwnd: edge if hwnd == 67676 else None)
+    monkeypatch.setattr("freefall.act.bg_win.window_meta_frame", lambda hwnd, clock, **kw: (edge_frame, edge))
+    monkeypatch.setattr("freefall.capture.uia_win.read_foreground_elements", lambda mapping, **kw: fake_els)
+
+    def fake_bg_act(hwnd, el, mapping, action, text=None, *, exe=None):
+        seen_origins.append((action, mapping.origin_x, mapping.origin_y, mapping.width_pt, mapping.height_pt))
+        return "uia-value" if action == "type" else "postmessage-click"
+
+    def fake_bg_click(hwnd, mapping, x, y, **kw):
+        seen_origins.append(("pt-click", mapping.origin_x, mapping.origin_y, mapping.width_pt, mapping.height_pt))
+        return "postmessage-click"
+
+    def fake_bg_scroll(hwnd, mapping, x, y, dx, dy):
+        seen_origins.append(("scroll", mapping.origin_x, mapping.origin_y, mapping.width_pt, mapping.height_pt))
+        return "postmessage-wheel"
+
+    monkeypatch.setattr("freefall.act.bg_win.background_act_element", fake_bg_act)
+    monkeypatch.setattr("freefall.act.bg_win.background_click_point", fake_bg_click)
+    monkeypatch.setattr("freefall.act.bg_win.background_scroll", fake_bg_scroll)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        fake_cap = _FakeCapture(s.ring)
+        stopped = []
+        fake_cap.stop = lambda: stopped.append(True)
+        s.capture = fake_cap
+        s.ring.push(_fake_frame(seq=1, w=1280, h=720))  # Display 1 @(0, 0)
+        try:
+            async with create_connected_server_and_client_session(build(s)) as c:
+                await c.call_tool("freefall_observe", {"window": "msedge", "image": False})
+                # Binding a window must stop background display capture so it cannot overwrite the ring.
+                assert stopped == [True] and s.capture is None
+
+                # Even if an unrelated Display 1 frame lands in the ring, background act must still
+                # map against the bound Display 2 Edge window!
+                s.ring.push(_fake_frame(seq=99, w=1280, h=720))
+                await c.call_tool("freefall_set_mode", {"mode": "background"})
+                res = await c.call_tool(
+                    "freefall_act",
+                    {
+                        "lines": [
+                            "click #40",
+                            'type #7 "https://www.threads.com/@chihling0914"',
+                            "click 78 213",
+                            "scroll 640 400 0 360",
+                        ]
+                    },
+                )
+                assert not res.isError
+                assert seen_origins == [
+                    ("click", 1920.0, -366.0, 2560.0, 1380.0),
+                    ("type", 1920.0, -366.0, 2560.0, 1380.0),
+                    ("pt-click", 1920.0, -366.0, 2560.0, 1380.0),
+                    ("scroll", 1920.0, -366.0, 2560.0, 1380.0),
+                ]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_windows_invert_scroll_env_flips_vertical_wheel(monkeypatch):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent
