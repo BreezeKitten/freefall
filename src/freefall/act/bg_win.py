@@ -26,6 +26,7 @@ from ..capture.uia_win import (
     _GUID,
     _POOL,
     _clean_name,
+    _document_rect_offset,
     _get_thread_uia,
     _make_guid,
     _release,
@@ -34,7 +35,7 @@ from ..capture.uia_win import (
 from ..types import DisplayGeometry, Frame
 from .focus import WindowsFrontApp
 from .mapping import Mapping
-from .windows import WHEEL_UNITS_PER_LINE, _invert_scroll
+from .windows import WHEEL_UNITS_PER_LINE
 
 # Win32 constants
 DWMWA_CLOAKED = 14
@@ -476,7 +477,12 @@ def _uia_act_sync(
     best: list[tuple[float, ctypes.c_void_p, bool]] = []
     scanned = 0
 
-    def walk(elem: ctypes.c_void_p, inside_pw: bool) -> None:
+    def walk(
+        elem: ctypes.c_void_p,
+        inside_pw: bool,
+        parent_rect: tuple[int, int, int, int] | None = None,
+        offset: tuple[int, int] = (0, 0),
+    ) -> None:
         nonlocal scanned
         if scanned >= MAX_SCAN_NODES:
             return
@@ -501,12 +507,17 @@ def _uia_act_sync(
                 finally:
                     oleaut32.SysFreeString(bname)
 
+        raw_r = (rect.left, rect.top, rect.right, rect.bottom)
+        cur_offset = _document_rect_offset(ct.value, raw_r, parent_rect, offset)
+        ox, oy = cur_offset
+        adj_r = (rect.left + ox, rect.top + oy, rect.right + ox, rect.bottom + oy)
+
         is_pw = inside_pw or bool(pw.value)
         role = "password" if is_pw else CONTROL_ROLES.get(ct.value, "")
         name = "password field" if is_pw else _clean_name(raw_name)
-        if role == element.role and name == element.name and rect.right > rect.left and rect.bottom > rect.top:
-            cx = (rect.left + rect.right) / 2.0
-            cy = (rect.top + rect.bottom) / 2.0
+        if role == element.role and name == element.name and adj_r[2] > adj_r[0] and adj_r[3] > adj_r[1]:
+            cx = (adj_r[0] + adj_r[2]) / 2.0
+            cy = (adj_r[1] + adj_r[3]) / 2.0
             dist = abs(cx - want_gx) + abs(cy - want_gy)
             if dist <= 40.0 and (not best or dist < best[0][0]):
                 if best:
@@ -528,7 +539,7 @@ def _uia_act_sync(
                     get_el(children, idx, ctypes.byref(child))
                     if child.value:
                         try:
-                            walk(child, is_pw)
+                            walk(child, is_pw, adj_r, cur_offset)
                         finally:
                             _release(child)
         except Exception:
@@ -656,10 +667,11 @@ def background_scroll(hwnd: int, mapping: Mapping, x: float, y: float, dx: int, 
     target = _child_at_screen_point(user32, int(hwnd), gx, gy)
     lparam = ((int(round(gy)) & 0xFFFF) << 16) | (int(round(gx)) & 0xFFFF)
     # Match events.py sign convention: positive dy = scroll down -> negative wheel delta.
+    # PostMessageW delivers WM_MOUSEWHEEL straight to the window queue, bypassing
+    # hardware/software mouse drivers (so FREEFALL_INVERT_SCROLL does not apply).
     if dy:
         lines_y = -round(dy / 40) or (-1 if dy > 0 else 1)
-        sign = -1 if _invert_scroll() else 1
-        delta = sign * lines_y * WHEEL_UNITS_PER_LINE
+        delta = lines_y * WHEEL_UNITS_PER_LINE
         wparam = (delta & 0xFFFF) << 16
         user32.PostMessageW(target, WM_MOUSEWHEEL, wparam, lparam)
     if dx:

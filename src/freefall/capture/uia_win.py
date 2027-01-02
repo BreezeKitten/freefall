@@ -130,6 +130,36 @@ def _clean_name(raw: str) -> str:
     return cleaned
 
 
+def _document_rect_offset(
+    control_type: int,
+    raw_rect: tuple[int, int, int, int],
+    parent_rect: tuple[int, int, int, int] | None,
+    current_offset: tuple[int, int],
+) -> tuple[int, int]:
+    """Compensate for Chromium's mixed-DPI / negative-origin UIA document shift.
+
+    On Windows multi-monitor setups where a Chromium window sits on a secondary
+    monitor with a different DPI or negative origin (e.g. Display 2 @(1920,-366)
+    at 125% DPI), Chromium's UIA Document node reports the exact viewport size of
+    its parent Pane, but shifted by a constant (dx, dy) so it overflows outside
+    the Pane. Aligning the Document subtree back onto its parent Pane restores
+    pixel-accurate screen coordinates for all descendant web controls.
+    """
+    if control_type != 50030 or parent_rect is None or current_offset != (0, 0):
+        return current_offset
+    dl, dt, dr, db = raw_rect
+    pl, pt, pr, pb = parent_rect
+    dw, dh = dr - dl, db - dt
+    pw, ph = pr - pl, pb - pt
+    if dw <= 0 or dh <= 0 or pw <= 0 or ph <= 0:
+        return current_offset
+    if abs(dw - pw) <= 8 and abs(dh - ph) <= 8:
+        dx, dy = pl - dl, pt - dt
+        if abs(dx) > 4 or abs(dy) > 4:
+            return dx, dy
+    return current_offset
+
+
 def _clip_to_mapping(rect: tuple[int, int, int, int], mapping: Mapping) -> tuple[int, int, int, int, int, int] | None:
     """Map global screen pixel rect (l, t, r, b) into JPEG shot (cx, cy, x, y, w, h)."""
     left, top, right, bottom = rect
@@ -228,7 +258,12 @@ def _read_window_sync(hwnd: int, mapping: Mapping, max_elements: int = MAX_ELEME
         seen_keys: set[tuple[str, str, int, int]] = set()
         scanned = 0
 
-        def walk(elem: ctypes.c_void_p, inside_password: bool) -> None:
+        def walk(
+            elem: ctypes.c_void_p,
+            inside_password: bool,
+            parent_rect: tuple[int, int, int, int] | None = None,
+            offset: tuple[int, int] = (0, 0),
+        ) -> None:
             nonlocal scanned
             if scanned >= MAX_SCAN_NODES or len(raw_items) >= max_elements * 2:
                 return
@@ -260,13 +295,18 @@ def _read_window_sync(hwnd: int, mapping: Mapping, max_elements: int = MAX_ELEME
                     finally:
                         oleaut32.SysFreeString(bname)
 
+            raw_r = (rect.left, rect.top, rect.right, rect.bottom)
+            cur_offset = _document_rect_offset(ct.value, raw_r, parent_rect, offset)
+            ox, oy = cur_offset
+            adj_r = (rect.left + ox, rect.top + oy, rect.right + ox, rect.bottom + oy)
+
             is_pw = inside_password or bool(pw.value)
             role = "password" if is_pw else CONTROL_ROLES.get(ct.value, "")
             if role in INTERACTIVE_ROLES or role == "password":
                 if bool(en.value) and not bool(off.value):
                     name = "password field" if is_pw else _clean_name(raw_name)
                     if name or role in UNNAMED_INTERACTIVE_ROLES or role == "password":
-                        mapped = _clip_to_mapping((rect.left, rect.top, rect.right, rect.bottom), mapping)
+                        mapped = _clip_to_mapping(adj_r, mapping)
                         if mapped is not None:
                             dedup = (role, name, mapped[0] // 4, mapped[1] // 4)
                             if dedup not in seen_keys:
@@ -287,7 +327,7 @@ def _read_window_sync(hwnd: int, mapping: Mapping, max_elements: int = MAX_ELEME
                         get_el(children, idx, ctypes.byref(child))
                         if child.value:
                             try:
-                                walk(child, is_pw)
+                                walk(child, is_pw, adj_r, cur_offset)
                             finally:
                                 _release(child)
             except Exception:

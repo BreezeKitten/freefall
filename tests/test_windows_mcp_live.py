@@ -545,6 +545,56 @@ def test_chromium_background_click_skips_uia_invoke_to_avoid_focus_steal(monkeyp
         bg_win._uia_act_sync(67676, pw, mapping, "click", None, exe="msedge.exe")
 
 
+def test_document_rect_offset_fixes_mixed_dpi_chromium_shift():
+    from freefall.capture.uia_win import _document_rect_offset
+
+    # Mixed-DPI Display 2 @(1920,-366): Chromium shifts Document down by +259px
+    # relative to its same-sized parent Pane.
+    parent = (1920, -225, 4480, 1014)
+    shifted_doc = (1920, 34, 4480, 1273)
+    assert _document_rect_offset(50030, shifted_doc, parent, (0, 0)) == (0, -259)
+
+    # Normal aligned document needs no offset.
+    assert _document_rect_offset(50030, parent, parent, (0, 0)) == (0, 0)
+
+    # Nested iframe inside an already-shifted document keeps the existing offset.
+    assert _document_rect_offset(50030, (2000, 100, 2600, 500), shifted_doc, (0, -259)) == (0, -259)
+
+    # Non-document controls never trigger document alignment.
+    assert _document_rect_offset(50033, shifted_doc, parent, (0, 0)) == (0, 0)
+
+
+def test_background_scroll_ignores_invert_scroll_env(monkeypatch):
+    import ctypes
+
+    from freefall.act import bg_win
+    from freefall.act.mapping import Mapping
+
+    posted = []
+
+    class _FakeUser32:
+        def ScreenToClient(self, hwnd, pt_ref):
+            return 1
+
+        def PostMessageW(self, hwnd, msg, wparam, lparam):
+            posted.append((hwnd, msg, wparam, lparam))
+            return 1
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kw: _FakeUser32())
+    monkeypatch.setattr(bg_win, "_child_at_screen_point", lambda u32, hwnd, gx, gy: hwnd)
+    monkeypatch.setenv("FREEFALL_INVERT_SCROLL", "1")
+
+    mapping = Mapping.for_frame(_fake_frame(w=1280, h=690))
+    via = bg_win.background_scroll(67676, mapping, 640, 400, 0, 120)
+    assert via == "postmessage-wheel"
+    wheel_msgs = [m for m in posted if m[1] == bg_win.WM_MOUSEWHEEL]
+    assert len(wheel_msgs) == 1
+    _hwnd, msg, wparam, _lparam = wheel_msgs[0]
+    hiword = (wparam >> 16) & 0xFFFF
+    delta = hiword - 0x10000 if hiword >= 0x8000 else hiword
+    assert delta < 0  # dy > 0 = scroll down = negative WM_MOUSEWHEEL delta
+
+
 def test_windows_invert_scroll_env_flips_vertical_wheel(monkeypatch):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent
