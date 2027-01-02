@@ -579,8 +579,17 @@ def test_post_client_type_posts_utf16_wm_char_without_focus_steal(monkeypatch):
     via = bg_win._post_client_type(67676, 3500.0, 400.0, "hi測\n🎉")
     assert via == "postmessage-type"
     assert clicked == [(67676, 3500.0, 400.0)]
-    expected_units = [int.from_bytes("hi測\r🎉".encode("utf-16-le")[i : i + 2], "little") for i in range(0, 12, 2)]
-    assert [(m[0], m[1], m[2]) for m in posted] == [(67676, bg_win.WM_CHAR, u) for u in expected_units]
+    emoji_units = [int.from_bytes("🎉".encode("utf-16-le")[i : i + 2], "little") for i in range(0, 4, 2)]
+    assert [(m[0], m[1], m[2]) for m in posted] == [
+        (67676, bg_win.WM_CHAR, ord("h")),
+        (67676, bg_win.WM_CHAR, ord("i")),
+        (67676, bg_win.WM_CHAR, ord("測")),
+        (67676, bg_win.WM_KEYDOWN, bg_win.VK_RETURN),
+        (67676, bg_win.WM_CHAR, bg_win.VK_RETURN),
+        (67676, bg_win.WM_KEYUP, bg_win.VK_RETURN),
+        (67676, bg_win.WM_CHAR, emoji_units[0]),
+        (67676, bg_win.WM_CHAR, emoji_units[1]),
+    ]
 
 
 def test_document_rect_offset_fixes_mixed_dpi_chromium_shift():

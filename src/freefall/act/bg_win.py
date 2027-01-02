@@ -52,7 +52,12 @@ WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
+WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
 WM_CHAR = 0x0102
+VK_RETURN = 0x0D
+LPARAM_RETURN_DOWN = 0x001C0001  # repeat=1, scan=0x1C
+LPARAM_RETURN_UP = 0xC01C0001  # repeat=1, scan=0x1C, prev=1, transition=1
 WM_MOUSEWHEEL = 0x020A
 WM_MOUSEHWHEEL = 0x020E
 MK_LBUTTON = 0x0001
@@ -450,11 +455,21 @@ def _post_client_type(hwnd: int, gx: float, gy: float, text: str) -> str:
     _post_client_click(hwnd, gx, gy)
     if text:
         time.sleep(0.05)
-        normalized = text.replace("\r\n", "\n").replace("\n", "\r")
-        raw = normalized.encode("utf-16-le")
-        for i in range(0, len(raw), 2):
-            unit = raw[i] | (raw[i + 1] << 8)
-            user32.PostMessageW(target, WM_CHAR, unit, 0)
+        normalized = text.replace("\r\n", "\n")
+        for ch in normalized:
+            if ch in ("\n", "\r"):
+                # Rich-text editors (Lexical/ProseMirror contenteditable) listen
+                # for keydown(Enter) rather than a bare WM_CHAR('\r'). Sending
+                # the standard Win32 Enter triple works in both contenteditable
+                # and plain <textarea> without stealing focus.
+                user32.PostMessageW(target, WM_KEYDOWN, VK_RETURN, LPARAM_RETURN_DOWN)
+                user32.PostMessageW(target, WM_CHAR, VK_RETURN, LPARAM_RETURN_DOWN)
+                user32.PostMessageW(target, WM_KEYUP, VK_RETURN, LPARAM_RETURN_UP)
+                continue
+            raw = ch.encode("utf-16-le")
+            for i in range(0, len(raw), 2):
+                unit = raw[i] | (raw[i + 1] << 8)
+                user32.PostMessageW(target, WM_CHAR, unit, 0)
     return "postmessage-type"
 
 
