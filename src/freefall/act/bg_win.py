@@ -70,6 +70,15 @@ IID_SELECTION_ITEM = "{A8EFA66A-0FDA-421A-9194-38021F3578EA}"
 IID_TOGGLE = "{94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70}"
 
 
+# Chromium-based browsers raise/focus the top-level window inside
+# BrowserAccessibilityComWin::Invoke() and SelectionItemPattern::Select().
+# Routing #N clicks through PostMessageW to the child window at the UIA
+# element's center keeps the browser completely silent in the background.
+CHROMIUM_NO_UIA_INVOKE_EXES = frozenset(
+    {"msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe", "opera.exe", "arc.exe"}
+)
+
+
 @dataclass(frozen=True)
 class WindowInfo:
     hwnd: int
@@ -397,20 +406,25 @@ def capture_window_frame(
     return frame, info
 
 
-def _post_client_click(hwnd: int, gx: float, gy: float, *, button: str = "left", double: bool = False) -> str:
-    """Post mouse click messages directly to the child window at (gx, gy) without moving cursor."""
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+def _child_at_screen_point(user32, hwnd: int, gx: float, gy: float) -> int:
+    """Walk into the deepest visible, enabled child window under screen point (gx, gy)."""
     pt = wintypes.POINT(int(round(gx)), int(round(gy)))
-    target = hwnd
-    # Walk into deepest visible child under (gx, gy) inside hwnd.
+    target = int(hwnd)
     while True:
         cpt = wintypes.POINT(pt.x, pt.y)
         user32.ScreenToClient(target, ctypes.byref(cpt))
         child = user32.ChildWindowFromPointEx(target, cpt, 0x0001 | 0x0002)  # CWP_SKIPINVISIBLE | CWP_SKIPDISABLED
-        if not child or int(child) == int(target):
+        if not child or int(child) == target:
             break
         target = int(child)
-    cpt = wintypes.POINT(pt.x, pt.y)
+    return target
+
+
+def _post_client_click(hwnd: int, gx: float, gy: float, *, button: str = "left", double: bool = False) -> str:
+    """Post mouse click messages directly to the child window at (gx, gy) without moving cursor."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    target = _child_at_screen_point(user32, hwnd, gx, gy)
+    cpt = wintypes.POINT(int(round(gx)), int(round(gy)))
     user32.ScreenToClient(target, ctypes.byref(cpt))
     lparam = ((cpt.y & 0xFFFF) << 16) | (cpt.x & 0xFFFF)
     if button == "right":
@@ -426,10 +440,22 @@ def _post_client_click(hwnd: int, gx: float, gy: float, *, button: str = "left",
     return "postmessage-click"
 
 
-def _uia_act_sync(hwnd: int, element: UIElement, mapping: Mapping, action: str, text: str | None) -> str:
+def _uia_act_sync(
+    hwnd: int, element: UIElement, mapping: Mapping, action: str, text: str | None, exe: str | None = None
+) -> str:
     """Locate `element` inside `hwnd` and perform Invoke/Toggle/Select/Expand/Value in the background."""
     if element.password:
         raise ValueError(f"refused to act on password field #{element.n}")
+    # Recompute target element's expected global center for matching / click routing.
+    want_gx, want_gy = mapping.to_global(element.cx, element.cy)
+    if action in ("click", "double", "press", "focus"):
+        resolved_exe = exe
+        if resolved_exe is None:
+            info = get_window_info(hwnd)
+            resolved_exe = info.exe if info is not None else ""
+        if resolved_exe.lower() in CHROMIUM_NO_UIA_INVOKE_EXES:
+            return _post_client_click(hwnd, want_gx, want_gy, double=(action == "double"))
+
     ctx = _get_thread_uia()
     if ctx is None:
         raise RuntimeError("UI Automation unavailable")
@@ -439,9 +465,6 @@ def _uia_act_sync(hwnd: int, element: UIElement, mapping: Mapping, action: str, 
     oleaut32_raw.SysAllocString.restype = ctypes.c_void_p
     oleaut32_raw.SysFreeString.argtypes = [ctypes.c_void_p]
     oleaut32_raw.SysFreeString.restype = None
-
-    # Recompute target element's expected global center for matching.
-    want_gx, want_gy = mapping.to_global(element.cx, element.cy)
 
     root = ctypes.c_void_p()
     _vcall(uia, 10, ctypes.HRESULT, wintypes.HWND, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
@@ -608,10 +631,11 @@ def background_act_element(
     action: str,
     text: str | None = None,
     *,
+    exe: str | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> str:
     """Invoke or type into an element of a background window without moving the mouse."""
-    fut = _POOL.submit(_uia_act_sync, int(hwnd), element, mapping, action, text)
+    fut = _POOL.submit(_uia_act_sync, int(hwnd), element, mapping, action, text, exe)
     try:
         return fut.result(timeout=timeout_s)
     except FutureTimeout as exc:
@@ -629,6 +653,7 @@ def background_scroll(hwnd: int, mapping: Mapping, x: float, y: float, dx: int, 
     """Post WM_MOUSEWHEEL/WM_MOUSEHWHEEL to the bound background window without moving the cursor."""
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     gx, gy = mapping.to_global(x, y)
+    target = _child_at_screen_point(user32, int(hwnd), gx, gy)
     lparam = ((int(round(gy)) & 0xFFFF) << 16) | (int(round(gx)) & 0xFFFF)
     # Match events.py sign convention: positive dy = scroll down -> negative wheel delta.
     if dy:
@@ -636,10 +661,10 @@ def background_scroll(hwnd: int, mapping: Mapping, x: float, y: float, dx: int, 
         sign = -1 if _invert_scroll() else 1
         delta = sign * lines_y * WHEEL_UNITS_PER_LINE
         wparam = (delta & 0xFFFF) << 16
-        user32.PostMessageW(int(hwnd), WM_MOUSEWHEEL, wparam, lparam)
+        user32.PostMessageW(target, WM_MOUSEWHEEL, wparam, lparam)
     if dx:
         lines_x = -round(dx / 40) or (-1 if dx > 0 else 1)
         delta = -lines_x * WHEEL_UNITS_PER_LINE
         wparam = (delta & 0xFFFF) << 16
-        user32.PostMessageW(int(hwnd), WM_MOUSEHWHEEL, wparam, lparam)
+        user32.PostMessageW(target, WM_MOUSEHWHEEL, wparam, lparam)
     return "postmessage-wheel"

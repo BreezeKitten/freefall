@@ -3298,7 +3298,7 @@ class Session:
                 if el.password:
                     results.append(f"{raw} (denied: password field #{el.n})")
                     break
-                via = await asyncio.to_thread(background_act_element, hwnd, el, mapping, verb)
+                via = await asyncio.to_thread(background_act_element, hwnd, el, mapping, verb, exe=info.exe)
                 results.append(f"{raw} (ok, via={via})")
                 continue
 
@@ -3319,7 +3319,7 @@ class Session:
                     results.append(f"{raw} (denied: {verdict.reason})")
                     break
                 via = await asyncio.to_thread(
-                    background_act_element, hwnd, el, mapping, "type", parsed_type.args.get("text", "")
+                    background_act_element, hwnd, el, mapping, "type", parsed_type.args.get("text", ""), exe=info.exe
                 )
                 results.append(f"{raw} (ok, via={via})")
                 continue

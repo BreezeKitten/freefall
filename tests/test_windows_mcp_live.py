@@ -458,8 +458,8 @@ def test_local_mcp_background_mode_binds_window_and_acts_without_sendinput(monke
     )
     monkeypatch.setattr("freefall.capture.uia_win.read_foreground_elements", lambda mapping, **kw: fake_els)
 
-    def fake_bg_act(hwnd, el, mapping, action, text=None):
-        bg_calls.append((hwnd, el.n, action, text))
+    def fake_bg_act(hwnd, el, mapping, action, text=None, *, exe=None):
+        bg_calls.append((hwnd, el.n, action, text, exe))
         return "uia-value" if action == "type" else "uia-invoke"
 
     monkeypatch.setattr("freefall.act.bg_win.background_act_element", fake_bg_act)
@@ -488,7 +488,10 @@ def test_local_mcp_background_mode_binds_window_and_acts_without_sendinput(monke
                 # Background click + type route through UIA patterns, NEVER SendInput.
                 act = await c.call_tool("freefall_act", {"lines": ["click #1", 'type #2 "對帳"', "wait 10"]})
                 assert not act.isError
-                assert bg_calls == [(777, 1, "click", None), (777, 2, "type", "對帳")]
+                assert bg_calls == [
+                    (777, 1, "click", None, "calculatorapp.exe"),
+                    (777, 2, "type", "對帳", "calculatorapp.exe"),
+                ]
                 assert backend.events == []
 
                 # Password fields and dangerous shell text stay blocked in background mode.
@@ -505,6 +508,41 @@ def test_local_mcp_background_mode_binds_window_and_acts_without_sendinput(monke
             await s.close()
 
     asyncio.run(run())
+
+
+def test_chromium_background_click_skips_uia_invoke_to_avoid_focus_steal(monkeypatch):
+    import pytest
+
+    from freefall.act import bg_win
+    from freefall.act.mapping import Mapping
+    from freefall.capture.uia_win import UIElement
+
+    posted = []
+
+    def fake_post(hwnd, gx, gy, *, button="left", double=False):
+        posted.append((hwnd, gx, gy, button, double))
+        return "postmessage-dblclick" if double else "postmessage-click"
+
+    def fail_uia():
+        raise AssertionError("Chromium background click must not call UIA Invoke")
+
+    monkeypatch.setattr(bg_win, "_post_client_click", fake_post)
+    monkeypatch.setattr(bg_win, "_get_thread_uia", fail_uia)
+
+    mapping = Mapping.for_frame(_fake_frame(w=1280, h=688))
+    el = UIElement(n=42, role="link", name="美食", cx=83, cy=319, x=40, y=300, w=86, h=38)
+    pw = UIElement(n=99, role="password", name="password field", cx=100, cy=100, x=50, y=90, w=100, h=20, password=True)
+
+    via = bg_win._uia_act_sync(67676, el, mapping, "click", None, exe="msedge.exe")
+    assert via == "postmessage-click"
+    assert len(posted) == 1 and posted[0][0] == 67676 and posted[0][4] is False
+
+    via2 = bg_win._uia_act_sync(67676, el, mapping, "double", None, exe="Chrome.EXE")
+    assert via2 == "postmessage-dblclick"
+    assert len(posted) == 2 and posted[1][4] is True
+
+    with pytest.raises(ValueError, match="password field"):
+        bg_win._uia_act_sync(67676, pw, mapping, "click", None, exe="msedge.exe")
 
 
 def test_windows_invert_scroll_env_flips_vertical_wheel(monkeypatch):
