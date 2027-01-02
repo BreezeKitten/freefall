@@ -1,5 +1,7 @@
 # Windows Local MCP Live Mode (`feat/windows-mcp-live`)
 
+> 🌐 **Language:** **English** | [繁體中文](WINDOWS_MCP_LIVE.zh-TW.md)
+
 An opt-in, pure-Python local live drive mode for `freefall mcp` on Windows—no Rust toolchain, no extra terminal window, and no separate planner API key required when driving Freefall from an MCP-capable assistant (Antigravity, Claude Desktop / Claude Code, Cursor, etc.).
 
 > **Upstream status:** This branch is a community fork based on `walidboulanouar/freefall` (`v0.6.0`, MIT License) while official Windows `--stay` + accessibility element tables are tracked in upstream issue `#1510` and PR `#1685`.
@@ -8,7 +10,7 @@ An opt-in, pure-Python local live drive mode for `freefall mcp` on Windows—no 
 
 1. **Opt-in local live modes (`FREEFALL_MCP_LIVE=1`): `background` + `drive`**
    - Sessions still start safely in `dry-run` mode until the MCP client explicitly calls `freefall_set_mode("background")` or `freefall_set_mode("drive")`.
-   - **Private + Background mode (`mode="background"` + `freefall_observe(window="...")`)**: binds a single window by executable name or title (e.g. `"CalculatorApp"`, `"notepad"`, `"msedge"`), captures it via Win32 `PrintWindow` when `image=True` (or zero-repaint window metadata when `image=False`), and acts through Windows UI Automation patterns (`InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern`) or posted child-window messages **without moving your mouse cursor or stealing foreground focus** (Chromium-based browsers like Edge/Chrome/Brave/Vivaldi/Opera/Arc automatically use `PostMessageW` clicks and UTF-16 `WM_CHAR` typing at the UIA element center for `#N` actions to avoid Chromium's focus-stealing `Invoke`/`SetValue` patterns, and `uia_win` automatically aligns Chromium's `Document` subtree onto its parent `Pane` on mixed-DPI / negative-origin multi-monitor setups; note that Chromium pauses compositor scroll commits while a browser window is 100% occluded, so background scrolling works best when the browser is visible on a secondary monitor or side-by-side).
+   - **Private + Background mode (`mode="background"` + `freefall_observe(window="...")`)**: binds a single window by executable name or title (e.g. `"CalculatorApp"`, `"notepad"`, `"msedge"`), stops any background full-display capture and pins the bound window frame so display frames cannot overwrite coordinates, captures it via Win32 `PrintWindow` when `image=True` (or zero-repaint window metadata when `image=False`), and acts through Windows UI Automation patterns (`InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern`) or posted child-window messages **without moving your mouse cursor or stealing foreground focus** (Chromium-based browsers like Edge/Chrome/Brave/Vivaldi/Opera/Arc automatically use `PostMessageW` clicks and UTF-16 `WM_CHAR` typing—plus standard Win32 Enter keydown/char/keyup triples for newlines in `contenteditable` editors—at the UIA element center for `#N` actions to avoid Chromium's focus-stealing `Invoke`/`SetValue` patterns, and `uia_win` automatically aligns Chromium's `Document` subtree onto its parent `Pane` on mixed-DPI / negative-origin multi-monitor setups; note that Chromium pauses rendering and UIA updates while a browser window is 100% occluded, so keep Chromium browsers visible on a secondary monitor or side-by-side).
    - **Drive mode (`mode="drive"`)**: uses Freefall's built-in Python `WindowsBackend` (`SendInput`) and low-level `UserInputMonitor` (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`).
    - Refuses live modes if the input monitor hook cannot be installed.
    - Pressing **Esc twice** at any time immediately trips the kill switch, cancels in-flight actions, releases held keys/buttons, and reverts the session to `dry-run`.
@@ -57,9 +59,13 @@ Point your MCP client's config (for example `~/.gemini/config/mcp_config.json` i
 
 ### 3. Reload your MCP client and use it
 
-- Call `freefall_observe()` (or `freefall_observe(display=2)` for a second monitor) to inspect the screen.
-- Call `freefall_set_mode("drive")` when you want the agent to act, then `freefall_act(...)`.
-- Call `freefall_set_mode("dry-run")` when finished—or press **Esc twice** at any moment to stop immediately.
+- **Background mode (recommended, zero focus/cursor steal):**
+  - Call `freefall_observe(window="msedge", image=False)` to bind a window and read `#N` elements.
+  - Call `freefall_set_mode("background")`, then `freefall_act(lines=["click #43", 'type #1 "hello"', "scroll 640 400 0 360"])` (`+dy` scrolls down in both `background` and `drive` modes).
+  - Call `freefall_set_mode("dry-run")` when finished—or press **Esc twice** at any moment to stop immediately.
+- **Foreground drive mode:**
+  - Call `freefall_observe()` (or `freefall_observe(display=2)` for a second monitor) to inspect the screen.
+  - Call `freefall_set_mode("drive")`, then `freefall_act(...)`, and return to `freefall_set_mode("dry-run")` when finished.
 
 ## Differences from upstream `#1510` / `#1685`
 

@@ -24,6 +24,10 @@
 
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+> **Community Fork (`feat/windows-mcp-live`) — Windows MCP Background & Live Drive**
+> - **English Guide:** [docs/WINDOWS_MCP_LIVE.md](docs/WINDOWS_MCP_LIVE.md) — opt-in pure-Python Windows `background` (zero-focus-steal, zero-cursor-steal) + `drive` mode, UIA `#N` element table, and multi-monitor support.
+> - **繁體中文說明：** [docs/WINDOWS_MCP_LIVE.zh-TW.md](docs/WINDOWS_MCP_LIVE.zh-TW.md) — Windows 純 Python 背景模式（不搶焦點、不移滑鼠）＋前景操作、UIA 元件表與多螢幕切換完整教學。
+
 > **Official links**
 > - Website: [freefall.run](https://freefall.run), the only Freefall website we own.
 > - Code: [https://github.com/walidboulanouar/freefall](https://github.com/walidboulanouar/freefall). Downloads: only from its [Releases page](https://github.com/walidboulanouar/freefall/releases).
