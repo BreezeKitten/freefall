@@ -198,3 +198,63 @@ def test_local_mcp_live_esc_twice_reverts_to_dry_run_and_can_rearm(monkeypatch):
             await s.close()
 
     asyncio.run(run())
+
+
+def test_local_mcp_observe_switches_display_and_maps_secondary_coords(monkeypatch):
+    monkeypatch.setenv("FREEFALL_MCP_LIVE", "1")
+    _monitors, backend = _install_fakes(monkeypatch)
+    d1 = DisplayGeometry(display_id=1, x=0.0, y=0.0, width_pt=1920.0, height_pt=1080.0, scale=1.0, is_main=True)
+    d2 = DisplayGeometry(display_id=2, x=1920.0, y=-366.0, width_pt=2560.0, height_pt=1440.0, scale=1.0, is_main=False)
+    started_captures = []
+
+    class _SwitchableCapturer:
+        def __init__(self, _backend, display, clock, ring, **_kw):
+            self.display = display
+            self.ring = ring
+            self.stopped = False
+
+        def start(self):
+            started_captures.append(self)
+            buf = BytesIO()
+            Image.new("RGB", (1280, 720), "white").save(buf, "JPEG")
+            self.ring.push(
+                Frame(
+                    seq=0,
+                    t=0.5,
+                    width=1280,
+                    height=720,
+                    jpeg=buf.getvalue(),
+                    display=self.display,
+                )
+            )
+            return self
+
+        def stop(self):
+            self.stopped = True
+
+    monkeypatch.setattr("freefall.capture.displays.list_displays", lambda: [d1, d2])
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda idx: d2 if idx == 2 else d1)
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_a, **_kw: object())
+    monkeypatch.setattr("freefall.capture.capturer.Capturer", _SwitchableCapturer)
+
+    async def run():
+        s = Session(Config(provider="fake", decider="local"))
+        try:
+            obs1 = await s.call("observe", display=1)
+            assert obs1["display"] == 1
+            assert [d["id"] for d in obs1["displays"]] == [1, 2]
+
+            obs2 = await s.call("observe", display=2)
+            assert obs2["display"] == 2
+            assert obs2["seq"] > obs1["seq"]
+            assert started_captures[0].stopped is True
+
+            # Click on display 2 maps into secondary display's global coordinates (x >= 1920, y can be negative).
+            await s.call("set_mode", mode="drive")
+            await s.call("act", lines=["click 100 100"])
+            moves = [e for e in backend.events if e.kind == "mouse_move"]
+            assert moves and moves[0].x > 1920.0 and moves[0].y < 0.0
+        finally:
+            await s.close()
+
+    asyncio.run(run())

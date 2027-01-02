@@ -159,9 +159,11 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     )
 
     @m.tool()
-    async def freefall_observe():
-        """Return the latest JPEG, frame sequence, mode, label and task states."""
-        data = await bridge.call("observe")
+    async def freefall_observe(display: int | None = None):
+        """Return the latest JPEG, frame sequence, mode, label and task states.
+        In local mode, pass `display` (1 = main, 2 = secondary, 0 = under cursor) to switch displays."""
+        call_args = {} if display is None else {"display": display}
+        data = await bridge.call("observe", **call_args)
         jpeg = data.pop("jpeg")
         return [
             TextContent(type="text", text=json.dumps(data)),

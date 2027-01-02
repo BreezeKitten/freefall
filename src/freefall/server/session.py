@@ -3213,6 +3213,30 @@ class Session:
                 reason="The session closed",
             )
 
+    def _start_local_capture(self, display_index: int):
+        from ..capture.backends import make_backend
+        from ..capture.capturer import Capturer
+        from ..capture.displays import pick_display
+        from ..capture.gate import ChangeGate
+
+        target = pick_display(display_index)
+        if self.capture is not None:
+            current = getattr(self.capture, "display", None)
+            if current is not None and current.display_id == target.display_id:
+                return target, False
+            self.capture.stop()
+        self.capture = Capturer(
+            make_backend("auto", self.cfg.exclude_bundle_ids),
+            target,
+            self.clock,
+            self.ring,
+            fps=self.cfg.fps,
+            max_edge=self.cfg.max_edge,
+            jpeg_quality=self.cfg.jpeg_quality,
+            gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
+        ).start()
+        return target, True
+
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
@@ -3220,22 +3244,14 @@ class Session:
             # before any screen setup, which may fail first (public #3615).
             if args.get("key") is None and (listed := queue.split(args.get("text") or "")) and not listed.items:
                 raise queue.AllChecked()
-        if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
-            from ..capture.backends import make_backend
-            from ..capture.capturer import Capturer
-            from ..capture.displays import pick_display
-            from ..capture.gate import ChangeGate
-
-            self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
-                pick_display(self.cfg.display),
-                self.clock,
-                self.ring,
-                fps=self.cfg.fps,
-                max_edge=self.cfg.max_edge,
-                jpeg_quality=self.cfg.jpeg_quality,
-                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
-            ).start()
+        switched_display_prev_seq = None
+        if self.local and op == "observe" and args.get("display") is not None:
+            prev_seq = self.ring.seq
+            _target, switched = self._start_local_capture(int(args["display"]))
+            if switched:
+                switched_display_prev_seq = prev_seq
+        elif self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
+            self._start_local_capture(self.cfg.display)
         if op in ("act", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())
@@ -3245,10 +3261,15 @@ class Session:
             raise ValueError("no screen frame")
         match op:
             case "observe":
-                if not await self.ring.wait_first():
-                    raise ValueError("no screen frame")
-                await self.fresh()
-                f = self.ring.newest()
+                if switched_display_prev_seq is not None:
+                    f = await self.ring.wait_for(lambda fr: fr.seq > switched_display_prev_seq, timeout=5.0)
+                    if f is None:
+                        raise ValueError("no screen frame after switching display")
+                else:
+                    if not await self.ring.wait_first():
+                        raise ValueError("no screen frame")
+                    await self.fresh()
+                    f = self.ring.newest()
                 out = dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -3260,6 +3281,24 @@ class Session:
                 )
                 if f.display is not None:
                     out["display"] = f.display.display_id
+                if self.local:
+                    try:
+                        from ..capture.displays import list_displays
+
+                        out["displays"] = [
+                            dict(
+                                index=idx,
+                                id=d.display_id,
+                                main=d.is_main,
+                                x=int(d.x),
+                                y=int(d.y),
+                                width=int(d.width_pt),
+                                height=int(d.height_pt),
+                            )
+                            for idx, d in enumerate(list_displays(), 1)
+                        ]
+                    except Exception:
+                        pass
                 return out
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
